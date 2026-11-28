@@ -70,12 +70,17 @@ const parse = (o = {}) => exec('Parse Input', { json: { body: corpsMin(o) } });
 
 // ───────────────────────────────────────────────────────────────────────────────
 section('1 · Parse Input — configuration de la vérification', () => {
+  // ⚠️ DÉFAUT INVERSÉ LE 2026-11-28 (azy.daily#669, décision de Franck) : la relecture
+  // est passée en OPT-IN. Un appelant qui ne dit rien n'est plus relu — il ne paie plus
+  // un second appel LLM qu'il n'a pas demandé. Les trois lignes qui suivent restent
+  // vraies : le fournisseur, le modèle et la clé de relecture sont calculés AVANT la
+  // décision d'activer, donc ils gardent leurs valeurs par défaut même inactifs.
   const d = parse();
-  controle('active par défaut', d.verifyActive, true);
+  controle('INACTIVE sans demande', d.verifyActive, false);
   controle('fournisseur par défaut anthropic', d.verifyProvider, 'anthropic');
   controle('modèle de relecture par défaut', d.verifyModel, 'claude-sonnet-4-6');
   controle('réutilise la clé de traduction si même fournisseur', d.verifyCle, CLE_TRAD);
-  controle('aucun saut', d.verifySautee, null);
+  controle('motif = pas demandée (≠ refusée)', d.verifySautee, 'non_demandee');
 
   const off = parse({ verify: false });
   controle('verify:false désactive', off.verifyActive, false);
@@ -83,20 +88,22 @@ section('1 · Parse Input — configuration de la vérification', () => {
 
   // Changer de fournisseur sans donner sa clé ne doit pas envoyer la clé Anthropic
   // à OpenAI : la vérification est sautée, et le motif le dit.
-  const autre = parse({ verify_provider: 'openai', verify_model: 'gpt-4o' });
+  const autre = parse({ verify: true, verify_provider: 'openai', verify_model: 'gpt-4o' });
   controle('autre fournisseur sans clé → sauté', autre.verifyActive, false);
   controle('motif nomme le fournisseur', autre.verifySautee, 'aucune_cle_pour_openai');
   controle('la clé de traduction NE fuit PAS vers un autre fournisseur', autre.verifyCle, null);
 
-  const avecCle = parse({ verify_provider: 'google', verify_model: 'gemini-2.0-flash', verify_api_key: 'k-goog' });
+  const avecCle = parse({ verify: true, verify_provider: 'google', verify_model: 'gemini-2.0-flash', verify_api_key: 'k-goog' });
   controle('clé explicite acceptée (Gemini)', [avecCle.verifyActive, avecCle.verifyProvider], [true, 'google']);
 
-  const byot = parse({ verify_provider: 'openai', plugin_context: { api_keys: { openai: 'sk-oa' } } });
+  const byot = parse({ verify: true, verify_provider: 'openai', plugin_context: { api_keys: { openai: 'sk-oa' } } });
   controle('clé lue dans plugin_context (BYOT)', [byot.verifyActive, byot.verifyCle], [true, 'sk-oa']);
 });
 
 // ───────────────────────────────────────────────────────────────────────────────
-const PD = parse();
+// `verify: true` requis depuis le 2026-11-28 : les sections 2 et suivantes observent
+// la relecture EN MARCHE. Sans lui, `_verify` est absent et elles lèveraient.
+const PD = parse({ verify: true });
 const RESULTAT = { success: true, translation: 'la traduction de Claude', method: 'direct' };
 
 section('2 · Préparer Vérification — convergence et saut propre', () => {

@@ -1,0 +1,45 @@
+# `verify` pilote la relecture — azy.daily#669, décision de Franck du 2026-11-28
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-verify-pilote-par-parametre.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-verify-pilote-par-parametre.txt
+#
+# ⚠️ ORDRE VOLONTAIRE : l'APPELÉ d'abord, l'APPELANT ensuite.
+#   `Torah Translate Page` appelle le Router, qui appelle `Torah Translate Simple`.
+#   Si la façade partait d'abord, elle relaierait `verify` à un `Torah Translate Simple`
+#   encore sur l'ancien défaut — une fenêtre où la relecture se déclencherait quand même.
+#   Dans cet ordre, la fenêtre intermédiaire est l'état actuel : le drapeau est ignoré.
+#
+# CE QUI CHANGE
+#   1. `Torah Translate Simple` / `Parse Input` : le défaut de `verify` passe de `true`
+#      à `false`. La relecture devient OPT-IN. `verify: true` la déclenche comme avant —
+#      rien n'est supprimé. Nouveau motif `non_demandee`, distinct de
+#      `desactivee_par_appelant`, pour savoir si l'appelant a refusé ou s'est taise.
+#   2. `Torah Translate Page` / `Extract Segments` : réémet cinq champs qu'il PERDAIT —
+#      `provider`, `model`, `pluginContext`, `relecture`, `correlationId`. Ce nœud
+#      reconstruit son objet champ par champ ; tout ce qu'il n'énumère pas disparaît.
+#
+# ⚠️ CE QUE LE POINT 2 RÉPARE AU PASSAGE (et qui n'était pas le sujet)
+#   Trois correctifs passés avaient été posés sur `Prepare Worker Payload`, là où la
+#   donnée n'arrivait plus : #476 (`correlation_id`, sans quoi `translation_complete`
+#   part à `null` et le plugin ne rattache la fin à rien) et #642 (`provider`/`model`,
+#   le choix de l'appelant). Ils étaient inertes depuis. Mesuré le 2026-11-28 :
+#   depuis `/webhook/torah-translate-page`, `verify: true` ET `verify: false` étaient
+#   tous deux ignorés — on ne pouvait même pas REFUSER la relecture.
+#
+# ⚠️ CHANGEMENT DE COMPORTEMENT À CONNAÎTRE
+#   `Torah Review and Validation` → `Trigger Retranslation` appelle
+#   /webhook/torah-translate SANS `verify`. Il bénéficiait donc d'une relecture
+#   implicite, qu'il perd. Si elle doit être conservée, une ligne suffit :
+#   ajouter `verify: true` à son corps. Décision laissée à Franck.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#   batch-reimport lit l'ARBRE DE TRAVAIL, pas le commit. C'est arrivé sur la #592.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_verify_pilote_par_parametre.js   → 18 contrôles, 0 échec
+#   node scripts/test/test_torah_relecteur_independant.js   → 63 contrôles, 0 échec
+#   node scripts/test/test_torah_translate_validation.js    → 43 contrôles, 0 échec
+Torah Translate Simple
+Torah Translate Page
