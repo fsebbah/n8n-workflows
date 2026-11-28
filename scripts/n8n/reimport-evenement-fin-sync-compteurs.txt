@@ -12,13 +12,24 @@
 #   (notre calcul) au lieu de `$input`, qui porte la RÉPONSE de l'API où ils sont
 #   imbriqués sous `output`. Au premier niveau ils valaient `undefined`, donc 0.
 #
-# L'INCIDENT, pour mémoire
-#   Run `--traite Pesachim --start 23a --end 24b`. Mesuré par torah-data : 23a
-#   écrite complètement, 17/17 segments, 13 approuvés et 4 refusés avec verdict.
-#   23b/24a/24b : rien. Aucun échec côté n8n (171 exécutions depuis 22:00Z, zéro
-#   non-succès). La cause n'était pas une erreur mais un COMPTE-RENDU FAUX :
-#   l'événement publiait `success: false, total: 0, ok_count: 0`, le client a lu un
-#   échec total sur un travail réussi et a arrêté la série.
+# CE DÉFAUT N'EST PAS LA CAUSE DE L'ARRÊT DU 2026-11-28 — correction.
+#   J'avais écrit que le client avait lu `success: false` et arrêté la série. C'était
+#   une INFÉRENCE, pas une mesure, et elle est fausse. Vérifié ensuite :
+#     · le job rendu par l'API était CORRECT (`completed`, progress 17/17,
+#       `output.ok_count: 17`) — tout ce que le client sonde montrait un succès ;
+#     · personne ne lit `llm:results:stream` : aucun lecteur côté n8n, et
+#       plugin-torah lit le verdict EN BASE, pas par événement (cf. azy.daily#706,
+#       « publié, personne n'écoute ») ;
+#     · aucun workflow de commentaires n'a été appelé (0 exécution).
+#   La vraie cause est côté plugin : `RuntimeError: TranslationViewsService not
+#   initialized`, levé à la PREMIÈRE ligne de `translate_page_commentaries()`, avant
+#   tout appel réseau. Le process mourait avant d'avoir pu lire quoi que ce soit de
+#   nous. Corrigé chez eux (commit 63409b5).
+#
+# CE DÉFAUT RESTE RÉEL, et c'est la seule raison de ce réimport : un travail réussi
+#   se présente comme un échec total dans l'événement, et les statistiques de
+#   relecture disparaissent. Le jour où un consommateur lira ce flux, il conclura à
+#   un échec sur un succès.
 #
 # ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
 #
