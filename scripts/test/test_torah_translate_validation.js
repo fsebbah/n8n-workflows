@@ -140,7 +140,14 @@ const parse = (body) => executer('Parse Input', { body })[0].json;
   egal('#585 : relecteur non indépendant signalé', bon.verifyIndependant, false);
   egal('#585 : et son motif', bon.verifyIndependanceMotif,
        'aucune_cle_pour_un_autre_fournisseur');
-  egal('#585 : la relecture reste active', bon.verifyActive, true);
+  // ⚠️ ATTENTE INVERSÉE LE 2026-11-28 (azy.daily#669, décision de Franck) : le défaut
+  // de `verify` est passé à `false`. Ce scénario n'envoie pas le champ, donc la
+  // relecture n'a PLUS lieu — et c'est voulu : elle coûtait un second appel LLM que
+  // personne n'avait demandé. L'acquis de #585 testé juste au-dessus (la
+  // non-indépendance est SIGNALÉE et non taue) n'est pas touché.
+  egal('la relecture n’a pas lieu sans demande', bon.verifyActive, false);
+  egal('et le motif distingue « pas demandée » de « refusée »',
+       bon.verifySautee, 'non_demandee');
 
   // ⚠️ La clé ne doit pas fuir dans l'objet d'erreur.
   const fuite = parse({ text: 'שלום', provider: 'google', api_key: 'sk-ant-SECRET' });

@@ -62,16 +62,29 @@ const executer = (nom, entree, contexte) => {
   );
 };
 
+// ⚠️ `verify: true` AJOUTÉ LE 2026-11-28 (azy.daily#669, décision de Franck).
+// Le défaut de `verify` est passé à `false` : la relecture est désormais OPT-IN.
+// Cette suite ne porte pas sur le défaut, elle porte sur l'INDÉPENDANCE du relecteur
+// (#585) — il faut donc demander la relecture pour pouvoir l'observer. Sans ce champ,
+// tous les scénarios ci-dessous mesureraient un relecteur qui ne tourne pas, et la
+// suite passerait au vert en ne testant plus rien.
 const BASE = { job_id: 'j1', segment_id: 's1', text: 'שֶׁעוֹנִין עָלָיו',
-  source_language: 'he', target_language: 'fr' };
+  source_language: 'he', target_language: 'fr', verify: true };
 const parse = (extra) => executer('Parse Input',
   { body: Object.assign({}, BASE, extra) })[0].json;
 
 // ═════════════════════════════════════════════════════════════════════════════
 // 1 · NON-RÉGRESSION : LA RELECTURE A TOUJOURS LIEU AVEC UNE SEULE CLÉ
 // ═════════════════════════════════════════════════════════════════════════════
-// C'est le contrôle le plus important du fichier. Le correctif ne doit RIEN
-// désactiver : un appelant qui n'envoie que `api_key` doit continuer à être relu.
+// C'est le contrôle le plus important du fichier. Le correctif #585 ne devait RIEN
+// désactiver : un appelant QUI DEMANDE la relecture et n'envoie que `api_key` doit
+// continuer à être relu.
+// ⚠️ Nuance apportée le 2026-11-28 : « n'envoie que `api_key` » ne suffit plus, il
+// faut aussi `verify: true` (dans BASE). Ce n'est pas un affaiblissement du garde-fou
+// — c'est que le défaut a changé PAR DÉCISION (Franck, azy.daily#669) et non par
+// effet de bord. Le garde-fou de #585 portait sur « une seule clé ne doit pas
+// désactiver la relecture », et il tient toujours : c'est ce que vérifie la ligne
+// suivante.
 {
   const p = parse({ api_key: 'sk-ant-X' });
   egal('⚠️ la relecture reste ACTIVE', p.verifyActive, true);
