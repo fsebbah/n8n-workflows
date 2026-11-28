@@ -51,11 +51,30 @@ console.log('Câblage : inséré entre Set Completed et Done, sans rien court-ci
     pub.onError, 'continueRegularOutput');
 }
 
+// ⚠️ SIMULATION CORRIGÉE LE 2026-11-28 — elle ne correspondait pas au câblage.
+// Elle passait les compteurs par `$input`, comme si `Préparer Fin Sync` était
+// alimenté par `Conclure Job`. Le contrôle de connexions juste au-dessus dit
+// pourtant l'inverse : c'est `Set Completed` qui l'alimente, et ce nœud rend la
+// RÉPONSE DE L'API, où les compteurs sont imbriqués sous `output`.
+// Résultat : la suite affirmait les bonnes valeurs depuis la mauvaise source, et
+// elle est restée verte pendant que la production publiait `total: 0` sur un
+// travail réussi (incident Pesachim 23a du 2026-11-28 : la série s'est arrêtée
+// parce que le client a lu un échec total).
+// Et son `$` rendait le MÊME objet quel que soit le nœud demandé — un stub qui
+// ignore son argument ne peut pas détecter une erreur de source. Il dispatche
+// désormais par nom.
 const lancer = (conclure, parse) => {
+  const refs = { 'Conclure Job': conclure, 'Parse Input': parse };
+  const reponseApi = { job_id: conclure.jobId, status: conclure.statut,
+                       output: { total: conclure.total, ok_count: conclure.ok_count,
+                                 fail_count: conclure.fail_count, echecs: conclure.echecs } };
   const ctx = vm.createContext({
-    $input: { first: () => ({ json: conclure }) },
-    $: () => ({ first: () => ({ json: parse }) }),
-    Date, Number, String, JSON, console,
+    $input: { first: () => ({ json: reponseApi }) },
+    $: (n) => {
+      if (!(n in refs)) throw new Error(`nœud « ${n} » non fourni à la simulation`);
+      return { first: () => ({ json: refs[n] }) };
+    },
+    Date, Number, String, JSON, Object, console,
   });
   const r = vm.runInContext(
     `(function () {\n${noeud(ROUTER, 'Préparer Fin Sync').parameters.jsCode}\n})()`, ctx);
@@ -116,7 +135,19 @@ console.log('\nLes deux chemins parlent le MÊME dialecte');
     .match(/^\s{4}(\w+):/gm) || []).map((s) => s.trim().replace(':', '')).sort();
   const e = lancer({ jobId: 'j', total: 1, ok_count: 1, fail_count: 0, echecs: [] }, PARSE);
   const champsSync = Object.keys(e.fields).sort();
-  verifier('jeu de champs identique au chemin batch', champsSync, champsBatch);
+  // ⚠️ ATTENTE ASSOUPLIE LE 2026-11-28, et c'est l'échec rouge que je traînais sur
+  // develop sans le lire. L'égalité STRICTE était vraie quand les deux émetteurs
+  // publiaient le même jeu ; #669 (point 8) a ajouté au chemin SYNCHRONE cinq
+  // compteurs de relecture — relus, approuves, refuses, avec_reserves, sauts —
+  // que le chemin lot n'a pas, puisqu'il ne relit rien.
+  // Ce qui doit rester vrai, et qui est le vrai risque, c'est l'INCLUSION : aucun
+  // champ du lot ne doit manquer au synchrone. Un client qui apparie les deux
+  // événements casserait sur un champ absent, jamais sur un champ en plus.
+  const manquants = champsBatch.filter((c) => champsSync.indexOf(c) === -1);
+  verifier('aucun champ du chemin batch absent du synchrone', manquants, []);
+  const enPlus = champsSync.filter((c) => champsBatch.indexOf(c) === -1).sort();
+  verifier('ce que le synchrone porte en plus est VOULU (relecture)', enPlus,
+    ['approuves', 'avec_reserves', 'refuses', 'relus', 'sauts']);
   // Et la SEULE valeur qui doit différer est `mode`.
   const codeBatch = noeud(cb, 'Préparer Événement').parameters.jsCode;
   verifier('le chemin batch annonce mode = batch', /mode:\s*'batch'/.test(codeBatch), true);
