@@ -1,0 +1,64 @@
+# La réflexion de Gemini avalait le budget de la vocalisation
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-vocalisation-reflexion-gemini.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-vocalisation-reflexion-gemini.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : Torah_Vocalization_Worker  ✅
+#                                      « Torah Vocalization Worker »  ❌
+#
+# LE DÉFAUT, MESURÉ EN SERVICE (exécution 1344254, Pesachim 23b, 2026-11-29)
+#
+#     budget envoyé (max_tokens) : 1024
+#     completion_tokens          : 1024
+#     reasoning_tokens           : 1021
+#     texte rendu                : ""      finish_reason: MAX_TOKENS
+#
+#   315 appels de vocalisation sur 642 (49 %) ont rendu du vide et ont été
+#   facturés sur la seule journée du 2026-11-29.
+#
+#   Le discriminant exigeait `provider === 'openai'` ET un modèle gpt-5/o1-o9 :
+#   `gemini-4-carbon` était exclu deux fois, donc aucun pilotage et aucune marge.
+#
+# ⚠️ ÉLARGIR L'EXPRESSION RÉGULIÈRE AURAIT ÉTÉ UN FAUX CORRECTIF : seule la
+#   branche OpenAI du relais lit `reasoning_effort` ; Gemini et Anthropic ne
+#   lisent que `reasoning_config`. C'est le FRAGMENT qu'il faut construire.
+#
+# CE QUE DIT LA DOCUMENTATION GOOGLE (lue le 2026-11-29)
+#   · « You cannot disable thinking for Gemini 4 Carbon » — indésactivable ;
+#   · « max_output_tokens applies to the combined total of thinking tokens and
+#     output tokens » ; trop bas ⇒ « truncated or empty output (while still
+#     billing for any thinking tokens generated) » ;
+#   · `thinkingLevel` = low | medium (défaut) | high ;
+#   · ⚠️ `thinkingBudget` et `MINIMAL` sont REFUSÉS en 400 sur Gemini 4 — les
+#     envoyer ferait passer 49 % d'échec à 100 %. On n'envoie ni l'un ni l'autre.
+#   · casse MINUSCULE : notre endpoint est generativelanguage.googleapis.com/v1beta.
+#
+# CE QUI CHANGE — deux sites de `Torah Vocalization Worker`
+#   · `Validate Input`   : défaut `{ thinkingConfig: { thinkingLevel: 'low' } }`
+#                          pour google + gemini-3 et au-delà ; l'appelant prime.
+#   · `Vocaliser (LLM)`  : marge de 4096 jetons dès que provider = google, modèle
+#                          reconnu ou NON. Chez openai la marge reste à 1024.
+#
+# ⚠️ LE POINT DE CONCEPTION : un modèle google non reconnu ne reçoit AUCUN
+#   fragment (`thinkingLevel` n'existe pas avant Gemini 3 : ce serait un 400) mais
+#   garde la marge, qui ne peut rien casser. La reconnaissance du modèle n'achète
+#   qu'une optimisation, elle ne conditionne plus la correction.
+#
+# ⚠️⚠️ CE QUI RESTE NON VÉRIFIÉ EN RÉEL, et qu'il faut surveiller au premier run :
+#   que `thinkingLevel: 'low'` soit bien accepté par notre endpoint, et combien de
+#   jetons `low` consomme réellement. La vocalisation est en BYOT : je n'ai aucune
+#   clé Google, donc aucun appel d'essai n'a pu être lancé. Le correctif repose sur
+#   la documentation et sur une marge 4× supérieure aux 1021 jetons mesurés.
+#   Signal d'alerte si c'est faux : des erreurs 400 au lieu des MAX_TOKENS.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_vocalisation_reflexion_gemini.js  → 34 contrôles, 0 échec
+#   node scripts/test/test_vocalisation_raisonnement.js      → 52 contrôles, 0 échec
+#   node scripts/test/test_vocalisation_segment_id.js        → 30 contrôles, 0 échec
+#   node scripts/test/test_vocalisation_lot.js               → 110 contrôles, 0 échec
+#   node scripts/test/test_torah_vocalisation_multi_provider.js → 108, 0 échec
+Torah_Vocalization_Worker
