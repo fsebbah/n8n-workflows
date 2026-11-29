@@ -1,0 +1,122 @@
+# Trois correctifs Torah : l'événement de fin du chemin synchrone, le `segment_id`
+# perdu par le chemin multi-items de la vocalisation, et la reprise sur 429 qui
+# manquait aux trois appels de traduction.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-evenement-fin-sync-compteurs.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-evenement-fin-sync-compteurs.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : Torah_Router  ✅   « Torah Router »  ❌
+#
+# CE QUI CHANGE
+#   `Torah Router` / `Préparer Fin Sync` lit les compteurs dans `Conclure Job`
+#   (notre calcul) au lieu de `$input`, qui porte la RÉPONSE de l'API où ils sont
+#   imbriqués sous `output`. Au premier niveau ils valaient `undefined`, donc 0.
+#
+# CE DÉFAUT N'EST PAS LA CAUSE DE L'ARRÊT DU 2026-11-28 — correction.
+#   J'avais écrit que le client avait lu `success: false` et arrêté la série. C'était
+#   une INFÉRENCE, pas une mesure, et elle est fausse. Vérifié ensuite :
+#     · le job rendu par l'API était CORRECT (`completed`, progress 17/17,
+#       `output.ok_count: 17`) — tout ce que le client sonde montrait un succès ;
+#     · personne ne lit `llm:results:stream` : aucun lecteur côté n8n, et
+#       plugin-torah lit le verdict EN BASE, pas par événement (cf. azy.daily#706,
+#       « publié, personne n'écoute ») ;
+#     · aucun workflow de commentaires n'a été appelé (0 exécution).
+#   La vraie cause est côté plugin : `RuntimeError: TranslationViewsService not
+#   initialized`, levé à la PREMIÈRE ligne de `translate_page_commentaries()`, avant
+#   tout appel réseau. Le process mourait avant d'avoir pu lire quoi que ce soit de
+#   nous. Corrigé chez eux (commit 63409b5).
+#
+# CE DÉFAUT RESTE RÉEL, et c'est la seule raison de ce réimport : un travail réussi
+#   se présente comme un échec total dans l'événement, et les statistiques de
+#   relecture disparaissent. Le jour où un consommateur lira ce flux, il conclura à
+#   un échec sur un succès.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# 2 · LE `segment_id` NE SURVIVAIT PAS AU CHEMIN MULTI-ITEMS DE LA VOCALISATION
+#
+#   `Torah Vocalization Worker` / `Prepare Batch Items` ré-émettait
+#   `commentary_id` et `source_text_id`, et oubliait `segment_id` — une clé
+#   absente d'un `.map()`. Mesuré en rejouant le code des JSON :
+#
+#       façade  Validate Input       segment_id: "seg-1"              ✅
+#       worker  Validate Input       segment_id: "seg-1"              ✅
+#       worker  Prepare Batch Items  segment_id ABSENT, cache muet    ❌
+#       worker  Process Batch Item   segmentId: undefined
+#
+#   En chaîne : plus d'identifiant ⇒ aucune lecture de cache ⇒ `Should Save?`
+#   faux ⇒ la vocalisation était calculée, facturée, rendue, JAMAIS mémorisée,
+#   et `Clean Response` accusait « l'appelant » de n'avoir fourni aucun
+#   identifiant alors que NOTRE nœud venait de le jeter.
+#
+#   Six nœuds corrigés : Prepare Batch Items, Process Batch Item,
+#   Check Cache Result, Format Cache Response, Collect Batch Result,
+#   Merge Batch Results.
+#
+#   Portée : un seul item → marchait déjà ; multi-items synchrone → cassé ;
+#   chemin lot (>= 10) → déjà correct, mais jamais emprunté car il exige
+#   `provider = anthropic` et la vocalisation part sur openai/gpt-4o.
+#
+# ⚠️ AUCUNE VICTIME CONNUE : aucun appelant interne ne sollicite
+#   /webhook/torah-vocalization, et le nikoud du texte principal du Vilna Shas
+#   arrive déjà vocalisé à l'import (mesuré par torah-data le 2026-11-29). C'est
+#   une mine dormante qu'on désamorce, pas une panne qu'on répare.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# 3 · UN 429 SUR LA TRADUCTION ÉTAIT UN SEGMENT PERDU, PAS UN RETARD
+#
+#   Question de torah-data : plusieurs récupérations CLI en parallèle. Relevé des
+#   reprises sur la chaîne Torah AVANT correctif :
+#
+#       Traduire Structuré (LLM)   retry=AUCUNE   timeout 180 s
+#       Traduire Repli (LLM)       retry=AUCUNE   timeout 180 s
+#       Traduire Direct (LLM)      retry=AUCUNE   timeout 180 s
+#       Vérifier (LLM)             retry=2, 2 s   timeout  60 s
+#       Vocaliser (LLM)            retry=2, 2 s   timeout 240 s
+#
+#   Monter la concurrence monte le taux de 429. Sans reprise, un 429 n'est pas un
+#   retard : c'est un segment perdu en silence, sur un chemin payant.
+#
+#   Les trois nœuds de traduction reçoivent la politique DÉJÀ en vigueur sur
+#   `Vérifier (LLM)`, leur voisin du même workflow : retryOnFail, maxTries 2,
+#   waitBetweenTries 2000. Aucune politique inventée.
+#
+# ⚠️ POURQUOI ÇA MARCHE alors que le relais répond 200 : le moteur v2.29.7
+#   relance aussi sur la SORTIE du nœud — `checkFailure` teste
+#   `data.data[0][0].json.error` (workflow-execute.js). L'enveloppe d'erreur du
+#   relais porte un `error` vrai à la racine, donc la reprise se déclenche. C'est
+#   un CONTRAT : si l'enveloppe cessait de le porter, les reprises s'arrêteraient
+#   en silence. Verrouillé par le bloc 3 de la suite.
+#
+# ⚠️ LE RISQUE INVERSE, à surveiller : si une réponse RÉUSSIE portait un `error`
+#   vrai, n8n relancerait chaque appel réussi — tous les appels LLM de toutes les
+#   équipes, facturés deux fois. C'est le bloc 4 de la suite, le contrôle le plus
+#   important des trois correctifs.
+#
+#   Prix accepté : sur un timeout (180 s), la reprise peut relancer une
+#   génération déjà facturée côté fournisseur. C'est l'arbitrage déjà retenu pour
+#   `Vocaliser (LLM)` et `Vérifier (LLM)` ; on s'y aligne, on ne le rouvre pas.
+#
+#   PAS FAIT, et volontairement : aucun `batching` posé. Mesuré dans
+#   HttpRequestV3.node.js — `if (itemIndex > 0 && …) sleep` espace les ITEMS
+#   d'une même exécution. Le relais reçoit un item par appel, donc la pause
+#   n'arrive jamais : ça ne limiterait rien entre exécutions concurrentes. Le
+#   vrai plafond inter-exécutions est `N8N_CONCURRENCY_PRODUCTION_LIMIT` (mesuré
+#   NON POSÉ sur llm.local, défaut -1) — décision d'infra et redémarrage, pas un
+#   workflow.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_evenement_fin_sync_compteurs.js  → 22 contrôles, 0 échec
+#   node scripts/test/test_481_event_sync.js                → 22 ok, 0 échec
+#   node scripts/test/test_vocalisation_segment_id.js       → 30 contrôles, 0 échec
+#   node scripts/test/test_vocalisation_lot.js              → 110 contrôles, 0 échec
+#   node scripts/test/test_vocalisation_grouper_sauvegardes.js → 49, 0 échec
+#   node scripts/test/test_reprise_429_appels_llm.js        → 38 contrôles, 0 échec
+#   node scripts/test/test_torah_translate_validation.js    → 43 contrôles, 0 échec
+Torah_Router
+Torah_Vocalization_Worker
+Torah_Translate_Simple
