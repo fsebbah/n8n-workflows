@@ -1,4 +1,5 @@
-# L'événement de fin du chemin synchrone disait « 0 segment, échec » — incident du 2026-11-28
+# Deux correctifs Torah : l'événement de fin du chemin synchrone, et le `segment_id`
+# perdu par le chemin multi-items de la vocalisation.
 #
 #   python3 scripts/n8n/n8n_api.py batch-reimport \
 #       scripts/n8n/reimport-evenement-fin-sync-compteurs.txt --dry-run
@@ -31,9 +32,44 @@
 #   relecture disparaissent. Le jour où un consommateur lira ce flux, il conclura à
 #   un échec sur un succès.
 #
+# ─────────────────────────────────────────────────────────────────────────────
+# 2 · LE `segment_id` NE SURVIVAIT PAS AU CHEMIN MULTI-ITEMS DE LA VOCALISATION
+#
+#   `Torah Vocalization Worker` / `Prepare Batch Items` ré-émettait
+#   `commentary_id` et `source_text_id`, et oubliait `segment_id` — une clé
+#   absente d'un `.map()`. Mesuré en rejouant le code des JSON :
+#
+#       façade  Validate Input       segment_id: "seg-1"              ✅
+#       worker  Validate Input       segment_id: "seg-1"              ✅
+#       worker  Prepare Batch Items  segment_id ABSENT, cache muet    ❌
+#       worker  Process Batch Item   segmentId: undefined
+#
+#   En chaîne : plus d'identifiant ⇒ aucune lecture de cache ⇒ `Should Save?`
+#   faux ⇒ la vocalisation était calculée, facturée, rendue, JAMAIS mémorisée,
+#   et `Clean Response` accusait « l'appelant » de n'avoir fourni aucun
+#   identifiant alors que NOTRE nœud venait de le jeter.
+#
+#   Six nœuds corrigés : Prepare Batch Items, Process Batch Item,
+#   Check Cache Result, Format Cache Response, Collect Batch Result,
+#   Merge Batch Results.
+#
+#   Portée : un seul item → marchait déjà ; multi-items synchrone → cassé ;
+#   chemin lot (>= 10) → déjà correct, mais jamais emprunté car il exige
+#   `provider = anthropic` et la vocalisation part sur openai/gpt-4o.
+#
+# ⚠️ AUCUNE VICTIME CONNUE : aucun appelant interne ne sollicite
+#   /webhook/torah-vocalization, et le nikoud du texte principal du Vilna Shas
+#   arrive déjà vocalisé à l'import (mesuré par torah-data le 2026-11-29). C'est
+#   une mine dormante qu'on désamorce, pas une panne qu'on répare.
+#
+# ─────────────────────────────────────────────────────────────────────────────
 # ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
 #
 # VÉRIFICATION APRÈS RÉIMPORT
 #   node scripts/test/test_evenement_fin_sync_compteurs.js  → 22 contrôles, 0 échec
 #   node scripts/test/test_481_event_sync.js                → 22 ok, 0 échec
+#   node scripts/test/test_vocalisation_segment_id.js       → 30 contrôles, 0 échec
+#   node scripts/test/test_vocalisation_lot.js              → 110 contrôles, 0 échec
+#   node scripts/test/test_vocalisation_grouper_sauvegardes.js → 49, 0 échec
 Torah_Router
+Torah_Vocalization_Worker
