@@ -22,7 +22,9 @@
         "httpMethod": "POST",
         "path": "rag-ingest",
         "responseMode": "responseNode",
-        "options": {}
+        "options": {
+          "rawBody": true
+        }
       },
       "id": "webhook-trigger",
       "name": "Webhook",
@@ -38,10 +40,10 @@
       "parameters": {
         "action": "hmac",
         "type": "SHA256",
-        "value": "={{ JSON.stringify($json.body) }}",
+        "value": "={{ $json.corpsBrut }}",
         "secret": "={{ $env.N8N_RAG_WEBHOOK_SECRET }}",
         "encoding": "hex",
-        "dataPropertyName": "computed_signature"
+        "dataPropertyName": "signature_brute"
       },
       "id": "compute-hmac",
       "name": "Compute HMAC",
@@ -54,7 +56,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Verification HMAC — signature calculee par le node Crypto 'Compute HMAC'\nconst input = $input.first().json;\nconst body = input.body || {};\nconst headers = input.headers || {};\nconst computed = String(input.computed_signature || '').toLowerCase();\nconst sigHeader = headers['x-webhook-signature'] || headers['X-Webhook-Signature'] || '';\nconst provided = sigHeader.replace('sha256=', '').toLowerCase();\n\nif (!sigHeader) {\n  return { hmac_valid: false, error: 'Missing X-Webhook-Signature header', http_code: 401, body, headers };\n}\nif (!computed) {\n  return { hmac_valid: false, error: 'HMAC non calcule (verifier N8N_RAG_WEBHOOK_SECRET / acces $env)', http_code: 500, body, headers };\n}\nif (provided.length !== computed.length || provided !== computed) {\n  return { hmac_valid: false, error: 'Invalid HMAC signature', http_code: 401, body, headers };\n}\nreturn { hmac_valid: true, body, headers };"
+        "jsCode": "// Vérification HMAC — DEUX voies, l'une OU l'autre.\n//\n// ⚠️ POURQUOI DEUX. Signer les octets reçus est la forme correcte, mais je ne peux\n// pas exercer ce chemin de bout en bout : la vérification dépend d'un secret que\n// je n'ai pas (provisionnement), et la sémantique de `rawBody` a été lue dans le\n// n8n 2.20.9 installé localement — la version en service sur llm.local n'est pas\n// lisible sans authentification. Un correctif non testable qui REMPLACE le chemin\n// qui fonctionne casserait toute l'ingestion, qui vient juste d'être débloquée.\n//\n//     octets bruts récupérés     → voie « brute »        correction acquise\n//     octets bruts indisponibles → voie « restringify »  comportement d'hier\n//\n// La première exécution réelle dit laquelle a servi, par `hmac_voie`.\n//\n// ⚠️ ACCEPTER DEUX SIGNATURES N'AFFAIBLIT RIEN : les deux dérivent du MÊME secret.\n// Un appelant qui ne le connaît pas ne peut produire ni l'une ni l'autre.\nconst input = $input.first().json;\nconst body = input.body || {};\nconst headers = input.headers || {};\nconst params = input.params || {};\nconst query = input.query || {};\n\nconst sigHeader = headers['x-webhook-signature'] || headers['X-Webhook-Signature'] || '';\nconst provided = String(sigHeader).replace('sha256=', '').toLowerCase();\n\nconst brute = String(input.signature_brute || '').toLowerCase();\nconst restringify = String(input.signature_restringify || '').toLowerCase();\nconst brutDisponible = input.brutDisponible === true;\n\n// Tout ce que l'aval attend : `Validate Payload` lit `body`, et le perdre ici\n// ferait échouer TOUTES les ingestions.\nconst passe = { body: body, headers: headers, params: params, query: query };\n\nif (!sigHeader) {\n  return [{ json: Object.assign({\n    hmac_valid: false, hmac_voie: null,\n    error: 'Missing X-Webhook-Signature header', http_code: 401\n  }, passe) }];\n}\nif (!brute && !restringify) {\n  return [{ json: Object.assign({\n    hmac_valid: false, hmac_voie: null,\n    error: 'HMAC non calcule (verifier N8N_RAG_WEBHOOK_SECRET / acces $env)',\n    http_code: 500\n  }, passe) }];\n}\n\nconst voies = [];\nif (brutDisponible && brute) voies.push(['brute', brute]);\nif (restringify) voies.push(['restringify', restringify]);\n\nlet trouvee = null;\nfor (const v of voies) {\n  if (v[1].length === provided.length && v[1] === provided) { trouvee = v; break; }\n}\n\nif (!trouvee) {\n  return [{ json: Object.assign({\n    hmac_valid: false, hmac_voie: null,\n    error: 'Invalid HMAC signature', http_code: 401,\n    // ⚠️ On reporte les NOMS des voies essayées, jamais les signatures : elles\n    // sont dérivées du secret, et les exécutions sont lisibles par API.\n    hmac_voies_essayees: voies.map(function (v) { return v[0]; }),\n    hmac_brut_disponible: brutDisponible\n  }, passe) }];\n}\n\nreturn [{ json: Object.assign({\n  hmac_valid: true, hmac_voie: trouvee[0], hmac_brut_disponible: brutDisponible\n}, passe) }];"
       },
       "id": "verify-hmac",
       "name": "Verify HMAC",
@@ -480,6 +482,102 @@
         200
       ],
       "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================\n// EXTRAIRE LE CORPS BRUT — les octets REÇUS, pas une re-sérialisation\n// ============================================\n//\n// `Compute HMAC` signait `JSON.stringify($json.body)` : le corps DÉJÀ ANALYSÉ par\n// n8n, que NOUS re-sérialisons. Ça ne redonne pas forcément les octets que\n// l'appelant a signés — un accent échappé en é, un flottant, un espace après\n// les deux-points, et les deux chaînes diffèrent.\n//\n// Mesuré le 2026-11-30 sur les trois requêtes du MCP de staging : ça tombait juste\n// PAR COÏNCIDENCE. Content-Length 987/983/987, octets de JSON.stringify(body)\n// 987/983/987, corps purement ASCII, aucun flottant. httpx 0.28 sérialise en\n// compact, ce qui tombe exactement sur JSON.stringify. Le jour où un `title`\n// portera un accent, le 401 revient sans que le secret ait bougé.\n//\n// ⚠️ CE NŒUD NE DOIT JAMAIS LEVER. S'il levait, il remplacerait un 401 explicable\n// par une exécution en erreur AVANT toute vérification — et pour TOUTES les\n// ingestions, y compris celles qui marchent. Le repli est donc explicite, et\n// `Verify HMAC` se rabat sur la voie re-stringify, qui est exactement le\n// comportement d'avant ce correctif.\nconst item = $input.first();\nconst j = item.json || {};\n\nlet corpsBrut = null;\ntry {\n  // Voie normale. `helpers.getBinaryDataBuffer` est dans la liste blanche RPC du\n  // task runner (@n8n/task-runner, EXPOSED_RPC_METHODS), donc elle fonctionne quel\n  // que soit le mode de stockage binaire — mémoire ou système de fichiers. Lire\n  // `item.binary.data.data` directement ne marcherait QU'EN mémoire.\n  const buf = await this.helpers.getBinaryDataBuffer(0, 'data');\n  corpsBrut = buf.toString('utf8');\n} catch (e) {\n  try {\n    const b64 = item.binary && item.binary.data && item.binary.data.data;\n    if (b64) corpsBrut = Buffer.from(b64, 'base64').toString('utf8');\n  } catch (e2) {\n    corpsBrut = null;\n  }\n}\n\n// Une chaîne vide n'est pas un corps.\nconst brutDisponible = typeof corpsBrut === 'string' && corpsBrut.length > 0;\n\nreturn [{\n  json: {\n    headers: j.headers || {},\n    params: j.params || {},\n    query: j.query || {},\n    body: j.body,\n    // ⚠️ Sentinelle quand le brut manque : on signe une valeur qui ne peut pas\n    // être un corps JSON, pour que la voie brute ne puisse pas « réussir » par\n    // accident. `Verify HMAC` l'ignore de toute façon via `brutDisponible`.\n    corpsBrut: brutDisponible ? corpsBrut : '\\u0000corps-brut-indisponible',\n    brutDisponible: brutDisponible\n  }\n}];"
+      },
+      "id": "extraire-corps-brut",
+      "name": "Extraire Corps Brut",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ JSON.stringify($json.body) }}",
+        "secret": "={{ $env.N8N_RAG_WEBHOOK_SECRET }}",
+        "encoding": "hex",
+        "dataPropertyName": "signature_restringify"
+      },
+      "id": "compute-hmac-repli",
+      "name": "Compute HMAC (repli)",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        900,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "=Signature HMAC refusee — {{ $json.error }} (voies essayees {{ ($json.hmac_voies_essayees || []).join(\"/\") }}, corps brut disponible {{ $json.hmac_brut_disponible }})"
+      },
+      "id": "signaler-refus-hmac",
+      "name": "Signaler Refus HMAC",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================\n// RAPPEL SUR CHARGE INVALIDE — pour qu'une source ne reste pas `pending`\n// ============================================\n//\n// Cette branche répondait 400 et s'arrêtait là. chat.api n'apprenait jamais\n// l'échec par le canal qu'il écoute, et la source restait `pending` — le symptôme\n// exact observé le 2026-11-30 sur la branche voisine (azy.daily#757).\n//\n// ⚠️ CETTE BRANCHE EST AUTHENTIFIÉE : `HMAC Valid?` est déjà passé, donc\n// `callback_urls` vient d'un appelant qui connaît le secret. C'est précisément\n// pourquoi le rappel est sûr ICI et INTERDIT sur la branche de refus de signature,\n// où il ferait de ce webhook un relais SSRF vers le LAN, utilisable sans le secret.\nconst verif = $('Verify HMAC').first().json;\nconst body = verif.body || {};\nconst cb = body.callback_urls || {};\nconst url = typeof cb.error === 'string' ? cb.error.trim() : '';\nconst errs = $input.first().json.errors || [];\n\n// « callback_urls.{progress,complete,error} requis » EST l'une des erreurs\n// possibles : il n'y a alors aucune URL à appeler, et ce n'est pas une anomalie.\n// Aucun item rendu ⇒ le nœud HTTP suivant ne s'exécute pas.\nif (!/^https?:\\/\\//i.test(url)) {\n  return [];\n}\n\nreturn [{\n  json: {\n    url: url,\n    tenant_id: body.tenant_id || null,\n    body: {\n      success: false,\n      source_id: body.source_id || null,\n      // ⚠️ Pas de deux-points dans ce message : n8n tronque une erreur de Code\n      // node à ce qui suit le dernier « : », et ce texte traverse des journaux.\n      error_message: 'charge refusee — ' + errs.join(', ')\n    }\n  }\n}];"
+      },
+      "id": "prepare-callback-refus",
+      "name": "Prepare Callback Refus",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Tenant-ID",
+              "value": "={{ $json.tenant_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "callback-refus",
+      "name": "Callback Refus",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        460
+      ]
     }
   ],
   "connections": {
@@ -487,7 +585,7 @@
       "main": [
         [
           {
-            "node": "Verify HMAC",
+            "node": "Compute HMAC (repli)",
             "type": "main",
             "index": 0
           }
@@ -498,7 +596,7 @@
       "main": [
         [
           {
-            "node": "Compute HMAC",
+            "node": "Extraire Corps Brut",
             "type": "main",
             "index": 0
           }
@@ -706,6 +804,61 @@
         [
           {
             "node": "Prepare Callback Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraire Corps Brut": {
+      "main": [
+        [
+          {
+            "node": "Compute HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute HMAC (repli)": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond HMAC Error": {
+      "main": [
+        [
+          {
+            "node": "Signaler Refus HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Validation Error": {
+      "main": [
+        [
+          {
+            "node": "Prepare Callback Refus",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Callback Refus": {
+      "main": [
+        [
+          {
+            "node": "Callback Refus",
             "type": "main",
             "index": 0
           }

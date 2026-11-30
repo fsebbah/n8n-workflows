@@ -1,0 +1,114 @@
+# RAG - Ingest : la signature porte désormais sur les OCTETS REÇUS, et un refus
+# de signature ne disparaît plus en silence.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-signature-brute.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-signature-brute.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#                                      « RAG - Ingest (RFC-099) »  ❌
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# CE QUI A DÉCLENCHÉ CE CORRECTIF (azy.daily#757, 2026-11-30)
+#
+#   Trois sources de l'essai de bout en bout RAG de staging sont restées
+#   `pending`. Mesuré sur llm.local :
+#
+#     exec 1354088  08:45:36Z  src_ff70d19f10d9aea4  last = Respond HMAC Error
+#     exec 1354096  08:48:46Z  src_9cf0bc4b290c7a9f  last = Respond HMAC Error
+#     exec 1354145  09:10:58Z  src_52666957b039f505  last = Respond HMAC Error
+#
+#   ⚠️ LA CAUSE IMMÉDIATE N'EST PAS CORRIGÉE ICI, et elle ne nous appartient pas :
+#   le secret `N8N_RAG_WEBHOOK_SECRET` était désaligné entre llm.local et le
+#   `.env.staging` du MCP. C'est du provisionnement. Franck l'a réaligné.
+#
+#   Ce réimport corrige les DEUX défauts que l'épisode a mis au jour, et qui sont
+#   à nous.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# 1 · UN REFUS DE SIGNATURE NE LAISSAIT AUCUNE TRACE EXPLOITABLE
+#
+#   Les trois exécutions sont marquées `success` par n8n : `respondToWebhook` a
+#   réussi. Un `status=error` ne les voit pas. Le discriminant était
+#   `lastNodeExecuted`, que personne ne pense à lire.
+#
+#   Désormais la branche se termine par `Signaler Refus HMAC` (Stop and Error),
+#   APRÈS la réponse 401 — qui part donc toujours. L'exécution est marquée
+#   `error`, et un glissement de secret se voit immédiatement.
+#
+#   Et la branche « signature valide, charge invalide » émet maintenant le rappel
+#   `error` vers `callback_urls.error` : elle laissait elle aussi des sources en
+#   `pending` après un simple 400.
+#
+# ⚠️⚠️ CE QUI N'EST PAS FAIT, ET VOLONTAIREMENT : AUCUN RAPPEL SUR LE REFUS DE
+#   SIGNATURE. Une signature invalide signifie qu'AUCUN champ du corps n'est digne
+#   de confiance, `callback_urls` comprise. POSTer vers une URL fournie par une
+#   requête NON AUTHENTIFIÉE ferait de ce webhook un relais SSRF : n'importe qui,
+#   sans connaître le secret, pourrait faire émettre à notre n8n — qui est sur le
+#   LAN — un POST vers l'adresse de son choix. C'est pire que le défaut corrigé.
+#
+#   Le 401 synchrone reste donc la seule information sur cette branche. C'est à
+#   l'appelant d'en tirer un `error` ; signalé à mcp et à api le 2026-11-30.
+#   Verrouillé par le bloc 6 de la suite, qui balaye TOUT l'aval du refus.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# 2 · ON SIGNAIT UNE RE-SÉRIALISATION, PAS LES OCTETS REÇUS
+#
+#       "value": "={{ JSON.stringify($json.body) }}"
+#
+#   `$json.body` est le corps DÉJÀ ANALYSÉ par n8n. Le re-sérialiser ne redonne
+#   pas forcément les octets signés par l'appelant. Mesuré sur les trois requêtes
+#   du 30/11 — ça tombait juste PAR COÏNCIDENCE :
+#
+#     Content-Length reçu                      987 / 983 / 987
+#     octets de JSON.stringify(body)           987 / 983 / 987   ← identique
+#     octets de json.dumps(ensure_ascii=False) 1048 / 1044 / 1048
+#     non-ASCII dans le corps                  AUCUN
+#     nombres                                  2 entiers, aucun flottant
+#
+#   httpx 0.28 sérialise en compact, ce qui tombe exactement sur JSON.stringify,
+#   et les trois corps étaient purement ASCII. Un `title` accentué suffira à
+#   casser l'accord, et le 401 reviendra sans que le secret ait bougé.
+#
+#   `rawBody: true` est ADDITIF — vérifié dans Webhook.node.js : `json.body` reste
+#   rempli, `binary.data` porte les octets en base64. Rien en aval ne change.
+#   Le corps brut est lu par `helpers.getBinaryDataBuffer`, qui est dans la liste
+#   blanche RPC du task runner (@n8n/task-runner, EXPOSED_RPC_METHODS) — donc
+#   fiable quel que soit le mode de stockage binaire.
+#
+# ⚠️ LE CORRECTIF EST À SÛRETÉ INTÉGRÉE, et c'est délibéré : les DEUX signatures
+#   sont calculées, l'une OU l'autre est acceptée.
+#
+#     octets bruts récupérés     → voie « brute »        correction acquise
+#     octets bruts indisponibles → voie « restringify »  comportement d'hier
+#
+#   Raison : je ne peux pas exercer ce chemin de bout en bout — la vérification
+#   dépend d'un secret que je n'ai pas, et la sémantique de `rawBody` a été lue
+#   dans le n8n 2.20.9 installé localement, la version en service sur llm.local
+#   n'étant pas lisible sans authentification. Remplacer un chemin qui fonctionne
+#   par un chemin non testé, sur une ingestion qui vient d'être débloquée, serait
+#   le mauvais arbitrage.
+#
+#   ⚠️ Accepter deux signatures N'AFFAIBLIT RIEN : les deux dérivent du MÊME
+#   secret. Bloc 4 de la suite : secret faux, signature d'un autre corps et
+#   en-tête absent restent tous refusés.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ À RELEVER À LA PREMIÈRE INGESTION RÉUSSIE — c'est la seule chose que cette
+#   suite ne peut pas prouver. Lire `hmac_voie` dans la sortie de `Verify HMAC` :
+#
+#     hmac_voie = "brute"        → les octets bruts sont bien lus, défaut 2 CLOS
+#     hmac_voie = "restringify"  → le repli a servi : la correction n'est pas
+#                                  acquise, il reste à comprendre pourquoi
+#                                  (`hmac_brut_disponible` le dira)
+#
+#     python3 -c "import importlib.util;spec=importlib.util.spec_from_file_location('a','scripts/n8n/n8n_api.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);import json;r=m.api_request('GET','/executions?limit=5&workflowId=GyVzNBpnTYOsX8LQ');print([e['id'] for e in r.json()['data']])"
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_signature_brute.js  → 28 contrôles, 0 échec
+#                                                    (sur develop : 15 / 9 échecs)
+#   node scripts/test/test_rag_chunks.js           → tous les contrôles passent
+RAG_-_Ingest_(RFC-099)
