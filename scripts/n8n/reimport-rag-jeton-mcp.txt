@@ -1,0 +1,87 @@
+# RAG - Ingest : le jeton vers MCP vient de l'environnement, plus du corps.
+# ⚠️ C'ÉTAIT LA DERNIÈRE ERREUR DE CHARGE DE LA JOURNÉE.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-jeton-mcp.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#
+# ⚠️ PRÉALABLE, DÉJÀ FAIT par Franck : `AZY_MCP_SERVICE_TOKEN` posée dans
+#   `docker/.env.local` sur llm.local, conteneur redémarré.
+#
+#   ⚠️⚠️ LA VARIABLE PORTE LE JETON NU, SANS PRÉFIXE. C'est le nœud qui écrit
+#   `Bearer `, une seule fois. Un `Bearer ` déjà présent dans la variable donnerait
+#   `Bearer Bearer xxx` et un 401 que RIEN ne distingue d'un mauvais jeton — une
+#   demi-journée de recherche pour un espace. Bloc 2 de la suite : le préfixe doit
+#   apparaître exactement une fois dans l'expression du nœud.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# LE DÉFAUT
+#
+#   `Validate Payload` exigeait `service_token` dans le corps, et
+#   `Envoyer Chunks (MCP)` s'authentifiait avec `=Bearer {{ $json.service_token }}`.
+#   Or ce champ est ABSENT de toutes les requêtes reçues — relevé « CLÉ ABSENTE »
+#   sur les sept exécutions du 2026-11-30 (1354088, 1354096, 1354145, 1354431,
+#   1354577, 1354966, 1354994).
+#
+#   Après #600 (secret HMAC + octets bruts), #602 (authentification des rappels)
+#   et #604 (schémas des rappels), c'était la SEULE erreur restante :
+#
+#       exécution 1354994, erreurs de charge :
+#         ['service_token requis (BYOT, relayé en Authorization: Bearer)']
+#
+# LA DÉCISION (Franck, 2026-11-30, après arbitrage avec mcp)
+#   Personne n'injecte ce champ et mcp a fermé la PR qui l'aurait fait
+#   (azy.mcp#908). Le jeton est donc lu dans l'environnement n8n, et le garde de
+#   MCP valide déjà ce Bearer sur `/api/rag/chunks` (code déployé a669348,
+#   `verify_service_token`).
+#
+# ⚠️ TROIS ENDROITS ÉTAIENT POSSIBLES, ET ILS N'EXPOSENT PAS PAREIL :
+#
+#     credential n8n          le secret ne va JAMAIS dans les données d'exécution
+#     $env dans l'expression  il y va SI LE NŒUD ÉCHOUE          ← retenu
+#     le payload              il y va À CHAQUE EXÉCUTION (corps stocké verbatim)
+#
+#   `Envoyer Chunks (MCP)` porte `retryOnFail` et `onError: continueRegularOutput`,
+#   donc ses échecs SONT capturés et ses en-têtes enregistrés. La fuite est réelle,
+#   bornée aux échecs, et acceptée en connaissance de cause : c'est strictement
+#   mieux que le payload, qui fuitait à chaque appel. Bloc 4 de la suite documente
+#   l'arbitrage pour qu'on ne le redécouvre pas comme une surprise.
+#
+# CE QUI CHANGE
+#   Validate Payload     ne lit plus, n'exige plus, ne propage plus le jeton
+#   Préparer Tranches    ne le recopie plus — c'était une copie par TRANCHE dans
+#                        les données d'exécution
+#   Envoyer Chunks (MCP) Authorization = Bearer $env.AZY_MCP_SERVICE_TOKEN
+#
+# ⚠️ LE COUPLAGE EST OBLIGATOIRE. Changer la source du jeton SANS retirer
+#   l'exigence laisserait le 400 en place : on aurait remplacé un blocage par un
+#   autre. C'est exactement la faute commise le matin même avec
+#   `RAG_CALLBACK_HOSTS` — un correctif qui refusait toute ingestion. Le bloc 1 de
+#   la suite verrouille les deux ensemble.
+#
+# ⚠️ TROIS SUITES PRÉEXISTANTES ENCODAIENT L'ANCIEN CONTRAT et ont été reprises,
+#   pas contournées :
+#     test_rag_chunks.js                    « service_token absent → refus nommé »
+#                                           et « jeton porté pour l'en-tête Bearer »
+#                                           → le second est INVERSÉ : le jeton ne
+#                                             doit plus être recopié
+#     test_rag_exigence_openai_obsolete.js  service_token retiré des exigences
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_jeton_mcp_environnement.js  → 29 contrôles, 0 échec
+#                                                            (avant : 23 / 6 échecs)
+#   node scripts/test/test_rag_schemas_de_rappel.js        → 49, 0 échec
+#   node scripts/test/test_rag_rappels_authentifies.js     → 47, 0 échec
+#   node scripts/test/test_rag_exigence_openai_obsolete.js → 43, 0 échec
+#   node scripts/test/test_rag_signature_brute.js          → 28, 0 échec
+#   node scripts/test/test_rag_chunks.js                   → tous les contrôles passent
+#
+#   PUIS un e2e d'api : plus aucune erreur de charge attendue. L'ingestion devrait
+#   aller jusqu'à `Envoyer Chunks (MCP)` — première fois de la journée. Relever
+#   alors `statusCode` sur `Envoyer Chunks (MCP)` ET sur `Callback Complete` :
+#     · 401 sur les chunks → le jeton ou son préfixe (voir l'avertissement plus haut)
+#     · 200 sur complete   → l'ingestion aboutit, #757 est clos
+RAG_-_Ingest_(RFC-099)

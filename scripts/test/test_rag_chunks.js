@@ -112,7 +112,11 @@ console.log('\n1. contrat d’entrée — ce qui manque est nommé');
     code('Validate Payload').includes('$env.MCP_API_URL'), false);
 
   for (const [champ, motif] of [
-    ['service_token', /service_token/],
+    // ⚠️ `service_token` RETIRÉ de cette liste (décision du 2026-11-30) : le jeton
+    // vers MCP est lu dans l'environnement n8n et n'est plus attendu dans le
+    // corps. L'exiger ici bloquait l'ingestion pour un champ que personne
+    // n'injectait — c'était la dernière erreur de charge de la journée.
+    // Voir test_rag_jeton_mcp_environnement.js.
     ['embedding_provider', /embedding_provider/],
     ['embedding_model', /embedding_model/],
     ['embedding_dims', /embedding_dims/],
@@ -151,7 +155,11 @@ console.log('\n2. découpage en tranches et purge en queue');
     tr.slice(0, 3).some(t => 'prune_from' in t.charge), false);
   controle('prune_from sur la dernière seulement', tr[3].charge.prune_from, 625);
   controle('URL cible', tr[0].url, 'https://mcp.test/api/rag/chunks');
-  controle('jeton porté pour l’en-tête Bearer', tr[0].service_token, 'svc-abc');
+  // ⚠️ CONTRÔLE INVERSÉ (décision du 2026-11-30). Le jeton vers MCP est lu dans
+  // l'environnement n8n par `Envoyer Chunks (MCP)`, plus recopié ici : la sortie
+  // json d'un nœud Code est TOUJOURS enregistrée dans les données d'exécution,
+  // donc le recopier en faisait une copie par TRANCHE dans l'historique.
+  controle('jeton NON recopié dans les tranches', 'service_token' in tr[0], false);
 
   const petit = exec(code('Préparer Tranches'), {}, {
     'Tag Content': Object.assign({}, ctx, {
@@ -210,8 +218,9 @@ console.log('\n4. câblage et garde-fous');
   const http = noeud('Envoyer Chunks (MCP)');
   controle('réessai par tranche', [http.retryOnFail, http.maxTries], [true, 3]);
   controle('chaque tranche produit un item', http.onError, 'continueRegularOutput');
-  controle('jeton en en-tête Bearer',
-    http.parameters.headerParameters.parameters[0].value, '=Bearer {{ $json.service_token }}');
+  controle('jeton en en-tête Bearer, lu dans l’environnement',
+    http.parameters.headerParameters.parameters[0].value,
+    '=Bearer {{ $env.AZY_MCP_SERVICE_TOKEN }}');
   controle('Prepare Callback Complete lit le nouveau nœud',
     code('Prepare Callback Complete').includes("$('Vérifier Envoi')"), true);
 }
