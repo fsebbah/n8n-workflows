@@ -151,8 +151,21 @@ console.log('\n3. ⚠️ `active: false` RESTE UNE VALEUR VALIDE, pas une absenc
 
 console.log('\n4. LA SOURCE DU FICHIER — b2_file_key OU url, pas les deux exigées');
 {
+  // ⚠️ CONTRÔLE INVERSÉ (chat.api#3479, 2026-11-30). `b2_file_key` seule NE
+  // SUFFIT PLUS : le bucket est privé, il diffère par environnement, et l'objet
+  // vit sous `<tenant>/<b2_file_key>`. Il faut une URL signée `file_url`, ou un
+  // lien `url`. Voir test_rag_file_url_signee.js.
   const b1 = COMPLET(); delete b1.url; b1.b2_file_key = 'tenant/rag/x.md';
-  ok('b2_file_key seule suffit', (await valider(b1)).valid === true);
+  const vi1 = await valider(b1);
+  ok('b2_file_key seule NE suffit plus', vi1.valid === false,
+     `errors = ${JSON.stringify(vi1.errors)}`);
+  ok('et le refus nomme file_url',
+     (vi1.errors || []).some((e) => /file_url/.test(e)),
+     `errors = ${JSON.stringify(vi1.errors)}`);
+  // Une URL signée, elle, suffit.
+  const b1b = COMPLET(); delete b1b.url;
+  b1b.file_url = 'https://s3.test/bucket/obj?X-Amz-Signature=x';
+  ok('file_url seule suffit', (await valider(b1b)).valid === true);
   const b2 = COMPLET();   // url seule
   ok('url seule suffit', (await valider(b2)).valid === true);
   const b3 = COMPLET(); delete b3.url;

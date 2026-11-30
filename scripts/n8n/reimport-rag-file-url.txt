@@ -1,0 +1,82 @@
+# RAG - Ingest : l'extraction lit l'URL SIGNÉE, plus un bucket codé en dur.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-file-url.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#
+# RIEN À CONFIGURER. Aucune variable, aucun credential.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# LE DÉFAUT, MESURÉ (exécutions 1355102, 1355110, 1355125)
+#
+#     Extract Content → { "error": "Request failed with status code 404 " }
+#
+#     const B2_BUCKET_URL = ctx.b2_bucket_url
+#       || 'https://f005.backblazeb2.com/file/azy-storage';   ← CODÉ EN DUR
+#
+#   api n'envoyant pas `b2_bucket_url`, c'est ce littéral qui servait. Vérifié
+#   dans leur `storage_service.py` : il est faux sur TROIS points, donc envoyer
+#   `b2_bucket_url` n'aurait rien réglé —
+#     · `azy-storage` est le bucket de PRODUCTION ; staging dépose ailleurs ;
+#     · l'objet réel vit sous `<tenant>/<b2_file_key>`, préfixe absent de la clé ;
+#     · le bucket est PRIVÉ : une lecture non signée est refusée de toute façon.
+#
+# ⚠️⚠️ ET LE CHAMP CORRECT ARRIVAIT DÉJÀ SANS ÊTRE LU. chat.api#3479 envoie
+#   `file_url`, une URL signée. Mesurée à l'arrivée (exécution 1355125) :
+#
+#       hôte    https://s3.eu-central-003.backblazeb2.com
+#       chemin  /azy-storage-staging/WXCE7EBS/rag/WXCE7EBS/<scope>/<src>/essai.md
+#       requête X-Amz-Algorithm, X-Amz-Credential, X-Amz-Date, X-Amz-Expires,
+#               X-Amz-SignedHeaders, X-Amz-Signature
+#
+#   Mais `if (b2FileKey)` passait EN PREMIER : une clé figurant dans le même
+#   payload, le littéral gagnait par l'ordre des branches. Le champ était livré et
+#   ignoré. Troisième fois dans la journée qu'un correctif amont est neutralisé par
+#   une priorité en aval.
+#
+# ⚠️⚠️ LE COUPLAGE QU'IL NE FALLAIT PAS RATER. `Extract Content` lit son contexte
+#   dans `$('Prepare Callback Start').item.json.context`, soit la SORTIE de
+#   `Validate Payload` — qui ne lisait NI ne transmettait `file_url`. Corriger le
+#   seul `Extract Content` aurait donné `ctx.file_url` undefined et le défaut
+#   aurait survécu au correctif. C'est exactement le piège de `RAG_CALLBACK_HOSTS`
+#   le matin même. Bloc 3 de la suite le verrouille.
+#
+# CE QUI CHANGE
+#   Validate Payload   lit `file_url`, l'EXIGE (avec `url` en alternative), et le
+#                      TRANSMET au contexte. `b2_file_key` reste transmis pour la
+#                      traçabilité mais n'est plus une source.
+#   Extract Content    priorité `file_url` → `url` ; littéral RETIRÉ du code ;
+#                      refus NOMMÉ si aucune source lisible.
+#
+# ⚠️ LA SIGNATURE EST DANS L'URL, pas dans un en-tête : n'ajouter aucun
+#   `Authorization` sur ces appels, sinon la signature AWS échoue. Bloc 5.
+#
+# ⚠️ CE QUI RESTE DEVANT, et qui n'est pas chez nous :
+#   · `mcp_api_url` vaut `http://llm.local:8002` sur les 11 exécutions retenues,
+#     et CE PORT EST FERMÉ (mesuré). La cible correcte est `llm2.local:8002`,
+#     vérifiée : /health → 200 et /api/rag/chunks → 405, donc la route existe et
+#     un POST passerait. C'est `MCP_SERVER_URL` sur llm2 qu'il faut corriger.
+#     ⚠️ Bonne nouvelle : un port fermé ne peut pas écrire, donc aucun document de
+#     staging n'a pu atterrir dans le Qdrant de dev.
+#   · `X-Amz-Expires` vaut 21600 (6 h) alors qu'api avait annoncé 30 min. L'URL
+#     signée est enregistrée verbatim dans nos données d'exécution pendant toute
+#     sa validité : six heures de fenêtre de lecture pour 367 ms d'usage réel.
+#     Signalé à api.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_file_url_signee.js          → 22 contrôles, 0 échec
+#                                                            (avant : 9 / 12 échecs)
+#   node scripts/test/test_rag_exigence_openai_obsolete.js → 45, 0 échec
+#   node scripts/test/test_rag_jeton_mcp_environnement.js  → 29, 0 échec
+#   node scripts/test/test_rag_schemas_de_rappel.js        → 49, 0 échec
+#   node scripts/test/test_rag_rappels_authentifies.js     → 47, 0 échec
+#   node scripts/test/test_rag_signature_brute.js          → 28, 0 échec
+#   node scripts/test/test_rag_chunks.js                   → tous les contrôles passent
+#
+#   PUIS un e2e d'api : l'extraction devrait aboutir et la chaîne atteindre
+#   `Envoyer Chunks (MCP)` — jamais atteint à ce jour. Relever alors son
+#   `statusCode` : un refus de connexion confirmerait le `mcp_api_url` ci-dessus.
+RAG_-_Ingest_(RFC-099)
