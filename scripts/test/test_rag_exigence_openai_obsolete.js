@@ -89,7 +89,7 @@ const COMPLET = () => ({
     complete: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_essai/complete',
     error: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_essai/error',
   },
-  mcp_api_url: 'http://llm.local:8002', service_token: 'jeton-mcp',
+  mcp_api_url: 'http://llm.local:8002',
   embedding_provider: 'openai', embedding_model: 'text-embedding-3-small',
   embedding_dims: 1536, embedding_api_key: 'cle-embedding',
 });
@@ -122,7 +122,10 @@ console.log('\n2. ⚠️ NON-RÉGRESSION — les DOUZE autres exigences refusent
     ['source_id', /source_id/], ['tenant_id', /tenant_id/],
     ['scope_id', /scope_id/], ['file_type', /file_type/],
     ['active', /active/], ['callback_urls', /callback_urls/],
-    ['mcp_api_url', /mcp_api_url/], ['service_token', /service_token/],
+    ['mcp_api_url', /mcp_api_url/],
+    // ⚠️ `service_token` NE FIGURE PLUS ICI : depuis la décision du 2026-11-30,
+    // le jeton vers MCP est lu dans l'environnement n8n et n'est plus attendu
+    // dans le corps. Voir test_rag_jeton_mcp_environnement.js.
     ['embedding_provider', /embedding_provider/],
     ['embedding_model', /embedding_model/],
     ['embedding_dims', /embedding_dims/],
