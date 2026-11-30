@@ -494,10 +494,27 @@ def find_workflow_by_name(name):
     homonymes (`MCP - Gmail Server (All-in-One)`, `MCP - Mathpix`) et tous deux
     ont exactement un actif, donc ce choix ne casse aucun réimport existant.
     """
-    try:
-        homonymes = [w for w in iter_all_workflows(limit=250) if w['name'] == name]
-    except RuntimeError:
-        return None
+    # ⚠️⚠️ ON NE RATTRAPE PLUS L'ÉCHEC D'API — TROIS ÉTATS, PAS DEUX.
+    #
+    # Une recherche peut rendre « trouvé », « absent », ou « indéterminé ». Les
+    # deux premiers sont des faits ; le troisième est une ignorance, et seule
+    # l'ignorance interdit d'agir. Un `None` les mélangeait, et l'appelant lisait
+    # l'ignorance comme un fait.
+    #
+    # Vécu le 2026-11-30 sur un réimport de `RAG - Ingest (RFC-099)` : une panne
+    # réseau de quelques secondes s'est muée en « No existing workflow found »,
+    # puis en chemin DESTRUCTIF — désactivation, puis création avec un nouvel
+    # identifiant. Le workflow a survécu PAR CHANCE, l'import ayant échoué juste
+    # après la désactivation. Si n8n était revenu entre les deux, on aurait eu un
+    # workflow désactivé, ou un doublon avec un conflit de webhook.
+    #
+    # Le garde-fou existait déjà un étage plus bas, et ce `except` l'annulait.
+    # `iter_all_workflows` le dit dans son propre docstring :
+    #   « un appelant ne doit pas pouvoir confondre « aucun workflow » et
+    #     « l'API n'a pas répondu » ».
+    #
+    # Les appelants DOIVENT donc rattraper `RuntimeError` et s'arrêter sans écrire.
+    homonymes = [w for w in iter_all_workflows(limit=250) if w['name'] == name]
 
     if not homonymes:
         return None
@@ -1022,7 +1039,19 @@ def batch_reimport(list_file, workflows_dir=None, dry_run=False, delete_old=True
             json_data = json.load(f)
             workflow_name = json_data.get('name', name)
 
-        existing = find_workflow_by_name(workflow_name)
+        # ⚠️ Une API muette n'est PAS un workflow absent : on s'arrête sans
+        # écrire. Continuer la boucle serait vain — les workflows suivants
+        # échoueraient de la même façon — et dangereux, puisque « absent »
+        # déclenche la création.
+        try:
+            existing = find_workflow_by_name(workflow_name)
+        except RuntimeError as e:
+            log(f"  ❌ Recherche INDÉTERMINÉE pour '{workflow_name}' — {e}")
+            log("     L'API n8n n'a pas répondu. On ne peut pas distinguer "
+                "« absent » de « injoignable ».")
+            log("     ARRÊT sans aucune écriture. Relancer quand l'API répond.")
+            results['failed'].append((name, f"API indéterminée — {e}"))
+            break
 
         # Anti-duplicate guard: reimport means REPLACE an existing workflow.
         # If the name lookup finds nothing, importing anyway would create a
@@ -1178,7 +1207,18 @@ def batch_reimport_single(workflow_name, workflows_dir=None, dry_run=False, dele
     else:
         # Fallback to name search
         print(f"🔍 Searching for existing workflow by name: {display_name}")
-        existing = find_workflow_by_name(display_name)
+        # ⚠️ Même règle : une API muette interdit d'agir. C'est ICI que le défaut
+        # du 2026-11-30 s'est manifesté — « No existing workflow found » suivi de
+        # « Using DELETE + IMPORT mode », sur un workflow qui existait.
+        try:
+            existing = find_workflow_by_name(display_name)
+        except RuntimeError as e:
+            print(f"   ❌ Recherche INDÉTERMINÉE — {e}")
+            print("      L'API n8n n'a pas répondu. On ne peut pas distinguer "
+                  "« absent » de « injoignable »,")
+            print("      et « absent » déclencherait une création destructive.")
+            print("      ARRÊT sans aucune écriture. Relancer quand l'API répond.")
+            return False
         if existing:
             existing_workflows = [{
                 'id': existing['id'],
