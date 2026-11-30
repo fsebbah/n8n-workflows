@@ -1,0 +1,112 @@
+# RAG - Ingest : contrôle de l'hôte des rappels (le jeton ne part plus n'importe
+# où) + retrait de l'exigence `openai_api_key`, que personne ne lit.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-hote-et-exigence-obsolete.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-hote-et-exigence-obsolete.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#
+# ═════════════════════════════════════════════════════════════════════════════
+# ⚠️⚠️ À FAIRE AVANT LE RÉIMPORT, SINON PLUS AUCUN RAPPEL NE PARTIRA
+#
+#   Poser `RAG_CALLBACK_HOSTS` dans l'environnement du conteneur n8n de
+#   llm.local (docker/.env.local, à côté de N8N_RAG_WEBHOOK_SECRET), puis
+#   redémarrer. Ce n'est PAS un secret — c'est une liste d'hôtes.
+#
+#       RAG_CALLBACK_HOSTS=apistaging.azy.solutions,<hote-production-chat-api>
+#
+#   Variable absente ⇒ `Validate Payload` REFUSE toute ingestion avec un message
+#   nommant la variable, et aucune branche n'émet de rappel. C'est voulu : une
+#   liste vide qui laisserait tout passer serait un garde-fou décoratif, et un
+#   refus muet ferait croire à une panne de chat.api.
+#
+#   ⚠️ La liste exacte n'est pas devinable : chat.api construit ces URL depuis son
+#   `BACKEND_URL` d'environnement. Un seul hôte a été MESURÉ en base sur les 7
+#   exécutions retenues — `apistaging.azy.solutions`. L'hôte de production doit
+#   être ajouté par Franck, sinon la prod sera refusée au premier appel.
+#
+# ═════════════════════════════════════════════════════════════════════════════
+# 1 · NOS RAPPELS PARTAIENT VERS L'HÔTE QUE L'APPELANT DÉSIGNE
+#
+#   `callback_urls` vient du payload, et `Validate Payload` n'en contrôlait que la
+#   PRÉSENCE — ni schéma, ni hôte, ni chemin.
+#
+#   Tant que nos rappels n'étaient pas authentifiés, ça ne coûtait qu'un POST
+#   sortant. Mais chat.api les refuse faute d'authentification — mesuré le
+#   2026-11-30, exécution 1354592 : `{"detail": "Token CSRF manquant"}` — et le
+#   correctif retenu est un credential n8n portant `X-Service-Token`. Un credential
+#   s'attache à la requête que le NŒUD émet, donc à l'URL du payload.
+#
+#   ⇒ Sans ce contrôle, un appelant qui connaît le secret HMAC pose
+#     `callback_urls.error = https://chez-moi/collecte` et nous lui livrons le
+#     jeton de service de chat.api. Ce n'est pas une fuite passive comme
+#     `qdrant_target` : c'est une ESCALADE du secret HMAC vers un jeton de
+#     service, sans même avoir à lire notre historique. Ce secret a déjà glissé
+#     une fois ce jour-là.
+#
+#   LES TROIS CONDITIONS, POSÉES PAR api ET REPRISES TELLES QUELLES :
+#     (a) comparaison EXACTE du schéma et de l'hôte. Pas de `startsWith` :
+#         `apistaging.azy.solutions.evil.example` est refusé. Port et
+#         identifiants (`user@`) refusés aussi — `https://permis@evil.example/`
+#         part chez `evil.example`.
+#     (b) chemin `/api/n8n/rag-sources/<source_id>/<progress|complete|error>`,
+#         comparé EN ENTIER, avec le `source_id` du CORPS : sinon un appelant
+#         ferait marquer la source d'un autre, et `/../` passerait.
+#     (c) AUCUNE redirection suivie. ⚠️ Mesuré : les cinq nœuds HTTP du workflow
+#         les suivaient par défaut. Un 302 emmènerait l'en-tête, donc le jeton.
+#
+# ⚠️ DEUX COPIES DU CONTRÔLE, ASSUMÉES. Le sandbox n8n interdit `require`, donc
+#   aucune fonction partagée n'est possible. `Validate Payload` couvre les trois
+#   rappels (vérifié : les trois préparateurs lisent son `ctx.callback_urls`) ;
+#   `Prepare Callback Refus` a sa propre copie, car il tourne précisément quand
+#   `Validate Payload` a ÉCHOUÉ et doit relire le corps brut. Une divergence entre
+#   les deux fait échouer la suite (blocs 1, 7, 8).
+#
+# ═════════════════════════════════════════════════════════════════════════════
+# 2 · ON EXIGEAIT UNE CLÉ QU'ON NE LIT NULLE PART
+#
+#       if (!openaiApiKey) errors.push('openai_api_key requis (BYOT embeddings)');
+#
+#   Mesuré : aucun nœud ne lit cette clé. `Extract Content` ne contient AUCUNE
+#   occurrence d'« openai » ; les seules mentions restantes du workflow sont des
+#   commentaires.
+#
+#   Daté par git : l'exigence vient de `3ef3ddb8`, ANTÉRIEUR au commit #223
+#   (`49c2e95a`). À l'époque n8n vectorisait lui-même. #223 a déplacé l'indexation
+#   chez MCP : les embeddings utilisent `embedding_api_key`, que `Préparer
+#   Tranches` transmet effectivement.
+#
+#   IMPACT : c'était l'un des DEUX derniers obstacles à l'ingestion RAG de
+#   staging (exécution 1354592, la clé arrivant à `null`). L'autre,
+#   `service_token`, est chez MCP.
+#
+#   La clé n'est PLUS propagée dans la sortie du nœud : c'était une seconde copie
+#   dans les données d'exécution, pour un champ que personne ne lit. Même
+#   raisonnement que pour `qdrant_target`.
+#
+# ⚠️ UNE SUITE PRÉEXISTANTE AFFIRMAIT LE CONTRAIRE, et elle avait tort :
+#   `test_rag_chunks.js` contrôlait « openai_api_key conservé pour l'extraction ».
+#   Elle encodait une hypothèse, pas une mesure. Contrôle RETOURNÉ en garde-fou.
+#
+# ═════════════════════════════════════════════════════════════════════════════
+# PAS FAIT, ET IL RESTE À FAIRE — l'ingestion RAG N'ABOUTIRA PAS SANS :
+#   · le credential n8n `X-Service-Token` sur les quatre nœuds de rappel, posé
+#     dans l'interface par Franck (la valeur ne doit pas transiter autrement) ;
+#   · `fullResponse: true` sur ces quatre nœuds, en gardant `neverError` : c'est
+#     l'absence de `fullResponse` qui a caché le refus CSRF, le `statusCode`
+#     n'étant pas rendu sans elle.
+#   ⚠️ Et le CSRF ne casse pas que les erreurs : `Callback Complete` a les mêmes
+#   en-têtes. Même une ingestion RÉUSSIE laisse aujourd'hui la source `pending`.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_hote_de_rappel.js          → 39 contrôles, 0 échec
+#                                                           (avant : 9 / 30 échecs)
+#   node scripts/test/test_rag_exigence_openai_obsolete.js → 45, 0 échec
+#                                                           (avant : 30 / 15 échecs)
+#   node scripts/test/test_rag_signature_brute.js         → 28, 0 échec
+#   node scripts/test/test_rag_chunks.js                  → tous les contrôles passent
+RAG_-_Ingest_(RFC-099)
