@@ -138,9 +138,14 @@ console.log('\n3. ⚠️ LE JETON NE TRANSITE PLUS PAR UN NŒUD CODE');
   // rencontré le même jour avec `openaiApiKey`.
   const codeSeul = (c) => String(c || '').split('\n')
     .filter((l) => !l.trim().startsWith('//')).join('\n');
+  // ⚠️ On cherche un TRANSPORT du jeton, pas une occurrence du mot. `Vérifier
+  // Envoi` cite `invalid_service_token` dans une expression régulière de
+  // classification : c'est un libellé d'erreur de MCP, pas un secret qui
+  // transite. Un motif trop large tombe sur ce genre de chaîne — quatrième fois
+  // dans la même journée que ce piège se referme sur moi.
+  const TRANSPORT = /(service_token|serviceToken)\s*[:=]|\.(service_token)\b|AZY_MCP_SERVICE_TOKEN/;
   const fautifs = WF.nodes.filter((n) => n.type === 'n8n-nodes-base.code'
-    && /service_token|serviceToken|AZY_MCP_SERVICE_TOKEN/.test(
-         codeSeul((n.parameters || {}).jsCode)));
+    && TRANSPORT.test(codeSeul((n.parameters || {}).jsCode)));
   egal('aucun nœud Code ne transporte le jeton', fautifs.map((n) => n.name), []);
 }
 

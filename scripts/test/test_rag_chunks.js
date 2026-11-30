@@ -187,18 +187,34 @@ console.log('\n3. vérification de l’envoi — une tranche perdue vaut échec'
 
   const attrape = (reponses) => { try { verif(reponses); return null; } catch (e) { return e.message; } };
 
+  // ⚠️ FORMAT DU MESSAGE CHANGÉ (2026-11-30). Il ne contient plus AUCUN
+  // deux-points : n8n ne garde d'une erreur de Code node que ce qui suit le
+  // DERNIER « : », et le diagnostic était détruit avant d'atteindre chat.api
+  // (mesuré sur les exécutions 1355179 et 1355258). Le code d'erreur est
+  // désormais en TÊTE du message. L'INTENTION de ces contrôles est inchangée :
+  // une tranche perdue fait échouer l'ingestion, et la cause est conservée.
+  // Voir test_rag_message_erreur_lisible.js.
+  const refus = attrape([ok(200),
+    { statusCode: 200, body: { success: false, error: { message: 'embedder inconnu' } } }]);
   controle('MCP refuse une tranche → échec global',
-    /Indexation incomplète \(200\/250/.test(
-      attrape([ok(200), { statusCode: 200, body: { success: false, error: { message: 'embedder inconnu' } } }])), true);
+    /indexation incomplete 200 sur 250/.test(refus), true);
+  controle('  └ un HTTP 200 avec success false est une erreur d’INDEXATION',
+    /^n8n_index_incomplete/.test(refus), true);
+  controle('  └ la cause d’origine est conservée', /embedder inconnu/.test(refus), true);
 
   // Forme émise par onError=continueRegularOutput : pas de statusCode.
   // Le message porte l'erreur d'origine, pas un « HTTP 502 » générique : c'est ce
   // qui permet de savoir POURQUOI la tranche a échoué, pas seulement qu'elle a échoué.
   const perdue = attrape([ok(200), { error: { message: '502 - {"detail":"bad gateway"}', code: 'ERR_BAD_RESPONSE' } }]);
   controle('tranche perdue (onError) → échec global',
-    /Indexation incomplète \(200\/250/.test(perdue), true);
+    /indexation incomplete 200 sur 250/.test(perdue), true);
   controle('  └ tranche nommée et cause conservée',
-    /tranche 2\/2 : 502 - .*bad gateway/.test(perdue), true);
+    /tranche 2 sur 2 — 502 - .*bad gateway/.test(perdue), true);
+  controle('  └ classée comme erreur HTTP du relais',
+    /^n8n_mcp_http_error/.test(perdue), true);
+  // ⚠️ LE CONTRÔLE QUI PROTÈGE LE CORRECTIF : aucun deux-points, sinon n8n
+  // tronque et api reçoit « bad gateway"} [line 41] » comme avant.
+  controle('⚠️ aucun deux-points dans le message levé', perdue.indexOf(':') === -1, true);
 
   controle('timeout → échec, jamais un succès',
     attrape([ok(200), { error: { message: 'The connection was aborted', code: 'ECONNABORTED' } }]) !== null, true);

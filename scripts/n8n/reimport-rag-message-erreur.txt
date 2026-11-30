@@ -1,0 +1,86 @@
+# RAG - Ingest : le message d'erreur envoyé à chat.api n'est plus détruit.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-message-erreur.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#
+# RIEN À CONFIGURER.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# LE DÉFAUT, MESURÉ DEUX FOIS EN SERVICE
+#
+#   exéc. 1355179 — MCP injoignable
+#     réel   : connect ETIMEDOUT 192.168.1.180:8002
+#     reçu   : n8n_processing_failed: [process] 8002 [line 41]
+#
+#   exéc. 1355258 — MCP refuse le jeton
+#     réel   : 401 {"error":"invalid_service_token",
+#                   "message":"Service token validation failed."}
+#     reçu   : n8n_processing_failed: [process]
+#              \"Service token validation failed.\"}}\" [line 41]
+#
+#   CAUSE : n8n ne conserve d'une erreur de Code node QUE ce qui suit le DERNIER
+#   « : », suivi de « [line N] ». `Vérifier Envoi` levait un message contenant une
+#   adresse `hote:port` ou le JSON d'une réponse HTTP — tout le début était jeté.
+#
+# ⚠️ L'IMPACT RÉEL : api a dû me redemander l'URL et le statusCode à CHAQUE essai,
+#   parce que le message qu'on lui envoyait ne disait rien. L'information existait
+#   à la source et on la détruisait au dernier mètre. Même famille que le
+#   `fullResponse` manquant corrigé en #602 : un signal supprimé avant d'être
+#   lisible. Le défaut d'observabilité coûte plus cher que le défaut qu'il masque.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️⚠️ ET LE CORRECTIF N'EST PAS « LAISSER PASSER LE MESSAGE ENTIER » — ce serait
+#   MOINS sûr qu'avant. Le message brut porte l'adresse IP interne de notre réseau,
+#   que chat.api enregistrerait dans le champ d'erreur de la source. La troncature
+#   la cachait par accident ; un passe-plat la divulguerait. On CONSTRUIT donc le
+#   message : `assainir()` retire les IPv4, les noms `*.local`, les ports, et tous
+#   les deux-points. Verrouillé par le bloc 4 de la suite.
+#
+# CE QUI CHANGE
+#   Vérifier Envoi          classe la panne, assainit le texte, et met le CODE EN
+#                           TÊTE du message levé — sans aucun deux-points, donc
+#                           rien n'est tronqué
+#   Prepare Callback Error  relit ce code pour en faire `error_code`, retire le
+#                           suffixe « [line N] » de n8n, et déduit le `stage`
+#
+# LES CODES, distincts de ceux de mcp (`n8n_http_4xx`, `n8n_http_401`,
+#   `n8n_unreachable`, stage `relay`, émis par leur filet azy.mcp#906) — le code
+#   stocké par chat.api est `[stage] code: message`, donc réutiliser les leurs
+#   rendrait les deux émetteurs indiscernables :
+#
+#     n8n_mcp_unreachable    stage index   ETIMEDOUT, ECONNREFUSED, ENOTFOUND…
+#     n8n_mcp_auth_refused   stage index   401, 403, invalid_service_token
+#     n8n_mcp_http_error     stage index   tout autre HTTP >= 400
+#     n8n_index_incomplete   stage index   HTTP < 400 mais `success: false`
+#
+#   ⚠️ Le dernier cas est subtil et mesuré : un HTTP 200 avec `success: false`
+#   signifie que MCP a RÉPONDU normalement et simplement refusé le contenu. Le
+#   classer `http_error` enverrait api regarder le réseau au lieu des données.
+#
+# ⚠️ ON NE DEVINE TOUJOURS PAS LE STAGE quand le code est inconnu : `Prepare
+#   Callback Error` est alimenté par QUATRE nœuds et n8n ne dit pas lequel a
+#   échoué. Sans code reconnu, le stage reste `process` — vague et VRAI.
+#
+# ⚠️ TROIS CONTRÔLES PRÉEXISTANTS encodaient l'ancien format et ont été RÉÉCRITS,
+#   pas contournés, en gardant leur intention (`test_rag_chunks.js`). Quatre
+#   contrôles y ont été ajoutés, dont celui qui protège le correctif : aucun
+#   deux-points dans le message levé.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT — les huit suites du workflow
+#   node scripts/test/test_rag_message_erreur_lisible.js   → 37 contrôles, 0 échec
+#                                                            (avant : 24 / 13 échecs)
+#   node scripts/test/test_rag_chunks.js                   → tous les contrôles passent
+#   node scripts/test/test_rag_file_url_signee.js          → 22, 0 échec
+#   node scripts/test/test_rag_jeton_mcp_environnement.js  → 29, 0 échec
+#   node scripts/test/test_rag_schemas_de_rappel.js        → 49, 0 échec
+#   node scripts/test/test_rag_rappels_authentifies.js     → 47, 0 échec
+#   node scripts/test/test_rag_exigence_openai_obsolete.js → 45, 0 échec
+#   node scripts/test/test_rag_signature_brute.js          → 28, 0 échec
+#
+#   PUIS, au prochain e2e, api devrait recevoir `n8n_mcp_auth_refused` /
+#   stage `index` au lieu de `n8n_processing_failed` / « 8002 [line 41] ».
+RAG_-_Ingest_(RFC-099)
