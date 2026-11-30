@@ -74,21 +74,17 @@ function valider(body) {
   return f.call({}, faux, (autre) => {
     if (autre !== 'Verify HMAC') throw new Error(`nœud « ${autre} » non fourni`);
     return faux;
-  }, { RAG_CALLBACK_HOSTS: 'apistaging.azy.solutions' })
-    .then((r) => (Array.isArray(r) ? (r[0].json || r[0]) : (r.json || r)));
+  }, {}).then((r) => (Array.isArray(r) ? (r[0].json || r[0]) : (r.json || r)));
 }
 
 /** Une charge COMPLÈTE au contrat d'aujourd'hui, openai_api_key exclue. */
 const COMPLET = () => ({
   source_id: 'src_essai', tenant_id: 'WXCE7EBS', scope_id: 'scope_essai',
   active: true, file_type: 'md', url: 'https://exemple.test/x.md',
-  // ⚠️ Hôte conforme à la liste blanche posée par le contrôle d'hôte des rappels
-  // (azy.daily#757) : sans ça, `Validate Payload` refuserait pour une AUTRE
-  // raison et cette suite ne mesurerait plus ce qu'elle annonce.
   callback_urls: {
-    progress: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_essai/progress',
-    complete: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_essai/complete',
-    error: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_essai/error',
+    progress: 'https://chat.test/api/n8n/rag-sources/src_essai/progress',
+    complete: 'https://chat.test/api/n8n/rag-sources/src_essai/complete',
+    error: 'https://chat.test/api/n8n/rag-sources/src_essai/error',
   },
   mcp_api_url: 'http://llm.local:8002', service_token: 'jeton-mcp',
   embedding_provider: 'openai', embedding_model: 'text-embedding-3-small',

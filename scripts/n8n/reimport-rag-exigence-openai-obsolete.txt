@@ -1,0 +1,69 @@
+# RAG - Ingest : retrait de l'exigence `openai_api_key`, que personne ne lit.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-exigence-openai-obsolete.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-exigence-openai-obsolete.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#
+# RIEN À CONFIGURER. Aucune variable d'environnement, aucun credential.
+#
+# LE DÉFAUT
+#       if (!openaiApiKey) errors.push('openai_api_key requis (BYOT embeddings)');
+#
+#   Mesuré : aucun nœud ne lit cette clé. `Extract Content` ne contient AUCUNE
+#   occurrence d'« openai » ; les seules mentions restantes du workflow sont des
+#   commentaires.
+#
+#   Daté par git : l'exigence vient de `3ef3ddb8`, ANTÉRIEUR au commit #223
+#   (`49c2e95a`). À l'époque n8n vectorisait lui-même. #223 a déplacé l'indexation
+#   chez MCP : les embeddings utilisent `embedding_api_key`, que `Préparer
+#   Tranches` transmet effectivement.
+#
+# IMPACT : c'était l'un des DEUX derniers obstacles à l'ingestion RAG de staging
+#   (exécution 1354592, e2e d'api, la clé arrivant à `null`). L'autre,
+#   `service_token`, est chez MCP.
+#
+#   La clé n'est PLUS propagée dans la sortie du nœud : c'était une seconde copie
+#   dans les données d'exécution, pour un champ que personne ne lit.
+#
+# ⚠️ UNE SUITE PRÉEXISTANTE AFFIRMAIT LE CONTRAIRE, et elle avait tort :
+#   `test_rag_chunks.js` contrôlait « openai_api_key conservé pour l'extraction ».
+#   Elle encodait une hypothèse, pas une mesure. Contrôle RETOURNÉ en garde-fou.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# PAS FAIT, ET VOLONTAIREMENT — décision de Franck le 2026-11-30 :
+#   aucun contrôle de l'hôte des rappels. J'avais proposé une liste blanche
+#   (puis une dérivation de `BACKEND_API_URL`) parce que les nœuds de rappel vont
+#   porter un jeton de service et que l'URL appelée vient du payload. Franck l'a
+#   écartée : les appelants de ce webhook sont INTERNES au réseau, et l'endpoint
+#   de retour est fourni par api ou mcp dans le payload de l'appel. On fait donc
+#   confiance à `callback_urls`, sans liste ni variable.
+#
+# IL RESTE À FAIRE, et l'ingestion RAG N'ABOUTIRA PAS SANS :
+#   · le jeton de service pour chat.api. ⚠️ TOUT EXISTE DÉJÀ dans le parc, mesuré :
+#       X-Service-Token        en-tête utilisé par 5 workflows (Credits_Debit,
+#                              Credits_Refund, DISCORD - DM Resolve,
+#                              GUILD - Credits Exhausted, GUILD - Member Leave)
+#       BACKEND_SERVICE_TOKEN  variable déjà posée, qui l'alimente, via le motif
+#                              `body.backend_service_token || $env.BACKEND_SERVICE_TOKEN`
+#     Il n'y a donc ni jeton à créer ni credential à inventer : il suffit de
+#     reprendre le motif déjà en service dans ces cinq workflows.
+#   · `fullResponse: true` sur les quatre nœuds de rappel, en gardant
+#     `neverError` : c'est son absence qui a caché le refus CSRF pendant des mois,
+#     le `statusCode` n'étant pas rendu sans elle.
+#
+# ⚠️ ET LE CSRF NE CASSE PAS QUE LES ERREURS : `Callback Complete` a les mêmes
+#   en-têtes. Même une ingestion RÉUSSIE laisse aujourd'hui la source `pending`.
+#   Mesuré le 2026-11-30, exécution 1354592 : chat.api répond
+#   `{"detail": "Token CSRF manquant"}` à notre rappel.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_exigence_openai_obsolete.js → 45 contrôles, 0 échec
+#                                                            (avant : 30 / 15 échecs)
+#   node scripts/test/test_rag_signature_brute.js          → 28, 0 échec
+#   node scripts/test/test_rag_chunks.js                   → tous les contrôles passent
+RAG_-_Ingest_(RFC-099)

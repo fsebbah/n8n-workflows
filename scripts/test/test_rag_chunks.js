@@ -67,13 +67,7 @@ function exec(src, entree, refs = {}, env = {}) {
 const PAYLOAD = {
   source_id: 'src_1', tenant_id: 't1', guild_id: 'g1', bot_id: 'b1', scope_id: 'sc1',
   active: true, file_type: 'pdf', url: 'https://exemple.test/doc.pdf',
-  // ⚠️ Depuis le contrôle d'hôte des rappels (azy.daily#757), ces URL doivent
-  // respecter la forme exacte attendue — hôte sur la liste blanche et chemin
-  // `/api/n8n/rag-sources/<source_id>/<role>`. Voir test_rag_hote_de_rappel.js.
-  callback_urls: {
-    progress: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_1/progress',
-    complete: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_1/complete',
-    error: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_1/error' },
+  callback_urls: { progress: 'https://api/cb/pg', complete: 'https://api/cb/ok', error: 'https://api/cb/ko' },
   mcp_api_url: 'https://mcp.test/',
   service_token: 'svc-abc',
   embedding_provider: 'mistral', embedding_model: 'mistral-embed',
@@ -81,8 +75,7 @@ const PAYLOAD = {
   openai_api_key: 'sk-oai',
 };
 const valider = p =>
-  exec(code('Validate Payload'), {}, { 'Verify HMAC': { body: p } },
-       { RAG_CALLBACK_HOSTS: 'apistaging.azy.solutions' })[0].json;
+  exec(code('Validate Payload'), {}, { 'Verify HMAC': { body: p } })[0].json;
 
 console.log('\n1. contrat d’entrée — ce qui manque est nommé');
 {
