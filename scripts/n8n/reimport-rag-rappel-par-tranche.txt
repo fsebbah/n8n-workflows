@@ -1,0 +1,114 @@
+# RAG — un battement de cœur par tranche, au lieu du silence entre 10 % et 100 %.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-rappel-par-tranche.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-rappel-par-tranche.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#                                      « RAG - Ingest (RFC-099) »  ❌
+#
+# ⚠️ CETTE LISTE COUVRE AUSSI #607 si les deux PR sont mergées ensemble. La
+#   branche de ce correctif est posée SUR celle de #607 (même fichier JSON), donc
+#   un seul réimport après les deux fusions suffit. Si #607 a déjà été réimportée
+#   seule, ce réimport la réapplique sans dommage — c'est un UPDATE par nom.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# CE QUI CHANGE
+#
+#   `Prepare Callback Start` annonçait 10 %, `Callback Complete` annonçait la
+#   fin, et entre les deux l'ingestion ne disait plus rien. Or
+#   `Envoyer Chunks (MCP)` porte timeout 300 000 ms et maxTries 3 : une seule
+#   tranche peut occuper un quart d'heure, et un document de 500 000 caractères
+#   en compte quatre (TAILLE_TRANCHE = 200, ~625 chunks).
+#
+#   Côté chat.api, /progress remet `updated_at = NOW()`. Sans rappel
+#   intermédiaire, `updated_at` ne bougeait pas, et leur balayage des sources
+#   bloquées attend 45 minutes avant de conclure : une ingestion qui travaille
+#   était indistinguable d'une ingestion morte. C'est la demande d'api.
+#
+#   Trois nœuds touchés, deux ajoutés :
+#     + Loop Over Tranches   splitInBatches v3, batchSize 1
+#     + Rappel Tranche       Code, émet le rappel /progress avant chaque tranche
+#     ~ Préparer Tranches    porte désormais `_chunksAvant` (l'offset de la tranche)
+#     ~ Envoyer Chunks (MCP) reboucle vers la boucle au lieu d'aller à Vérifier Envoi
+#     ~ Vérifier Envoi       lit `$('Tag Content').first()` et non plus `.item`
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ POURQUOI UNE BOUCLE ET PAS UN NŒUD DE PLUS
+#
+#   Un nœud n8n s'exécute UNE fois pour TOUS ses items. `Préparer Tranches`
+#   émettait N items, `Envoyer Chunks (MCP)` les traitait séquentiellement dans
+#   une seule exécution, puis `Vérifier Envoi` les agrégeait. Un rappel placé à la
+#   suite serait parti une seule fois, après la dernière tranche — exactement le
+#   silence qu'on supprime. Intercaler EXIGE une boucle.
+#
+# ⚠️ CE QUI REND LE CÂBLAGE SÛR, et qui a été lu dans la source, pas supposé :
+#   SplitInBatchesV3.node.js, execute() —
+#
+#       nodeContext.processedItems = [...nodeContext.processedItems, ...newItems];
+#       if (returnItems.length === 0) { return [nodeContext.processedItems, []]; }
+#       return [[], returnItems];
+#
+#   `newItems` est l'entrée du tour courant, donc ce qui vient de reboucler. La
+#   sortie `done` rend TOUT ce qui a rebouclé, DANS L'ORDRE. `Vérifier Envoi`
+#   reçoit donc les N réponses HTTP exactement comme avant : sa logique est
+#   inchangée, seule la lecture du contexte passe de `.item` à `.first()`.
+#
+#   Et la consommation se fait par `items.splice(0, batchSize)` : l'ordre d'entrée
+#   est l'ordre de sortie, donc la tranche portant `prune_from` part toujours en
+#   dernier, après tous les upserts. La garantie qui tenait au nœud HTTP tient
+#   maintenant à la boucle, et elle est mesurée.
+#
+# ⚠️ v3 INVERSE LES SORTIES : 0 = done, 1 = loop. Un câblage inversé fait que le
+#   corps de boucle ne tourne JAMAIS (vécu sur #165). Vérifié par le bloc 1 de la
+#   suite.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ LE RAPPEL PART D'UN Code NODE, ET C'EST DÉLIBÉRÉ
+#
+#   Un nœud HTTP intercalé entre la boucle et `Envoyer Chunks (MCP)` changerait
+#   `$json` sous les pieds de ce dernier, qui lit `$json.url` et `$json.charge`.
+#   Il faudrait réécrire ses expressions en `$('…').item.json`, dont la résolution
+#   par item apparié est justement ce que splitInBatches perturbe
+#   (`sourceOverwrite` dans le `pairedItem`). On ne touche pas à ce nœud : le
+#   chemin vient de réussir pour la première fois (exécution 1355298).
+#
+#   `this.helpers.httpRequest` est en liste blanche RPC du task runner
+#   (EXPOSED_RPC_METHODS, @n8n/task-runner) et sert déjà dans neuf workflows du
+#   dépôt. Le précédent exact est `DOC - Render PDF` / « Tracer l'échec ».
+#
+# ⚠️ UN RAPPEL QUI ÉCHOUE NE CASSE PAS L'INGESTION — c'est le contrôle le plus
+#   important de la suite (bloc 3). Le rappel est un confort d'observabilité ;
+#   l'indexation est le travail. Perdre une indexation parce qu'un rappel a
+#   échoué serait un correctif pire que le défaut.
+#
+# ⚠️ ET IL NE DIVULGUE RIEN (bloc 7). L'en-tête porte `X-Service-Token` ; une
+#   erreur de `httpRequest` peut charrier la configuration de la requête, et n8n
+#   stocke les données d'exécution EN CLAIR, lisibles par
+#   GET /executions/<id>?includeData=true. L'erreur brute n'est jamais rangée
+#   dans l'item : seul un motif assaini l'est, sans jeton, sans URL, sans IPv4,
+#   sans nom d'hôte interne.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# AUCUNE VARIABLE À POSER
+#
+#   `BACKEND_SERVICE_TOKEN` est déjà en service : c'est le même jeton que les
+#   quatre rappels existants, et il a répondu 200 trois fois dans l'exécution
+#   1355298. Rien à ajouter dans `.env.local`.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_rappel_par_tranche.js      → 128 contrôles, 0 échec
+#   node scripts/test/test_rag_rappels_authentifies.js    →  50 contrôles, 0 échec
+#   node scripts/test/test_rag_message_erreur_lisible.js  →  37 contrôles, 0 échec
+#   node scripts/test/test_rag_schemas_de_rappel.js       →  49 contrôles, 0 échec
+#   node scripts/test/test_rag_chunks.js                  → tous les contrôles passent
+#   python3 scripts/n8n/verifier_cablage.py "workflows/RAG_-_Ingest_(RFC-099).json"
+#
+# EN SERVICE, SUR UN DOCUMENT D'UNE SEULE TRANCHE (le cas courant) : la boucle
+#   tourne une fois, un rappel part à 53 %, puis `Callback Complete` à 100 %.
+#   Pour voir l'intérêt réel il faut un document de plus de 200 chunks.
+RAG_-_Ingest_(RFC-099)
