@@ -130,81 +130,149 @@ console.log('\n3. ⚠️ fullResponse AJOUTÉ, neverError PRÉSERVÉ');
   }
 }
 
-console.log('\n4. ⚠️ LE JETON N’EST PAS RECOPIÉ DANS UN NŒUD CODE');
-{
-  // La sortie json d'un nœud Code est TOUJOURS enregistrée dans les données
-  // d'exécution ; une expression d'en-tête n'y atterrit que sur échec du nœud.
-  const fautifs = WF.nodes.filter((n) => n.type === 'n8n-nodes-base.code'
-    && /BACKEND_SERVICE_TOKEN|backend_service_token/.test(
-         JSON.stringify(n.parameters || {})));
-  egal('aucun nœud Code ne transporte le jeton', fautifs.map((n) => n.name), []);
-}
+// ⚠️ À partir d'ici les contrôles rejouent du code qui `await` : IIFE asynchrone.
+// (`await` est licite au premier niveau d'un Code node — n8n l'enveloppe dans une
+//  fonction async — donc le rejeu doit reproduire cette enveloppe.)
+(async () => {
 
-console.log('\n5. ⚠️ NON-RÉGRESSION — fullResponse change la forme de la réponse');
-{
-  // `Callback Progress (10%)` alimente `Extract Content`. Avec fullResponse,
-  // $json devient { body, headers, statusCode }. Si `Extract Content` lisait
-  // $json ou $input, il casserait — mesuré : il ne lit QUE
-  // $('Prepare Callback Start').
-  const ec = noeud('Extract Content');
-  ok('Extract Content existe', !!ec);
-  if (ec) {
-    const c = ec.parameters.jsCode;
-    ok('⚠️ Extract Content ne lit ni $json ni $input',
-       !/\$json|\$input/.test(c),
-       'il lirait la réponse du rappel, dont la forme change');
-    ok('il ne lit que Prepare Callback Start',
-       JSON.stringify([...new Set((c.match(/\$\('([^']+)'\)/g) || [])
-         .map((m) => m.slice(3, -2)))]) === JSON.stringify(['Prepare Callback Start']),
-       `référence ${JSON.stringify([...new Set((c.match(/\$\('([^']+)'\)/g) || []))])}`);
-  }
-  // Les trois autres rappels sont terminaux : personne ne lit leur sortie.
-  for (const nom of ['Callback Complete', 'Callback Error', 'Callback Refus']) {
-    const aval = ((WF.connections[nom] || {}).main || [])
-      .flatMap((s) => (s || []).map((c) => c.node));
-    egal(`${nom} : terminal, aucun aval à casser`, aval, []);
-  }
-}
+  console.log('\n4. ⚠️ LE JETON N’ATTERRIT DANS LA SORTIE D’AUCUN NŒUD CODE');
+  {
+    // L'INVARIANT, et il n'a pas changé : la sortie json d'un nœud Code est
+    // TOUJOURS enregistrée dans les données d'exécution, lisible par
+    // `GET /executions/{id}?includeData=true`. Le jeton ne doit donc jamais s'y
+    // trouver.
+    //
+    // ⚠️ CE CONTRÔLE MESURAIT UN PROXY, ET LE PROXY ÉTAIT FAUX. Il interdisait
+    // qu'un nœud Code MENTIONNE `BACKEND_SERVICE_TOKEN`, ce qui n'est pas la même
+    // chose que de le DIVULGUER :
+    //   · il rendait fautif un commentaire citant le nom de la variable — le piège
+    //     déjà rencontré quatre fois sur ce workflow, où un contrôle « cette
+    //     chaîne ne doit apparaître nulle part » attrapait sa propre documentation ;
+    //   · il interdisait un appel authentifié depuis un Code node, motif pourtant
+    //     en service dans le dépôt (`DOC - Render PDF` / « Tracer l'échec »), et
+    //     seul moyen d'émettre un rappel DANS une boucle sans déplacer `$json`
+    //     sous les pieds de `Envoyer Chunks (MCP)` ;
+    //   · et surtout il ne voyait PAS le vrai danger : un jeton reconstitué par
+    //     morceaux, ou lu sous un autre nom, passait sous le grep.
+    //
+    // On mesure donc la sortie. Chaque nœud Code qui lit un secret est rejoué avec
+    // une valeur sentinelle, et cette sentinelle ne doit apparaître ni dans ce
+    // qu'il rend, ni dans l'erreur qu'il lève.
+    const SENTINELLE = 'SENTINELLE-JETON-NE-DOIT-PAS-FUIR-0123456789';
+    const ENV = { BACKEND_SERVICE_TOKEN: SENTINELLE, AZY_MCP_SERVICE_TOKEN: SENTINELLE,
+                  N8N_RAG_WEBHOOK_SECRET: SENTINELLE };
 
-console.log('\n6. CE QUI NE DOIT PAS BOUGER');
-{
-  // X-Tenant-ID est exigé par verify_n8n_auth en plus du jeton.
-  for (const nom of RAPPELS) {
-    const n = noeud(nom);
-    if (!n) continue;
-    ok(`${nom} : X-Tenant-ID conservé`, !!entete(n, 'X-Tenant-ID'),
-       `en-têtes = ${JSON.stringify(enTetes(n).map((x) => x.name))}`);
-    ok(`${nom} : Content-Type conservé`, !!entete(n, 'Content-Type'));
-  }
-  // `Envoyer Chunks (MCP)` vise MCP, pas chat.api : il garde SON jeton, celui du
-  // payload. Lui poser X-Service-Token serait une confusion de destinataire.
-  const mcp = noeud('Envoyer Chunks (MCP)');
-  ok('Envoyer Chunks (MCP) : pas de X-Service-Token', !entete(mcp, 'X-Service-Token'),
-     `en-têtes = ${JSON.stringify(enTetes(mcp).map((x) => x.name))}`);
-  ok('Envoyer Chunks (MCP) : garde son Authorization Bearer',
-     !!entete(mcp, 'Authorization'));
-  ok('Envoyer Chunks (MCP) : garde son fullResponse',
-     reponse(mcp).fullResponse === true);
-}
+    const lecteurs = WF.nodes.filter((n) => n.type === 'n8n-nodes-base.code'
+      && /\$env\.[A-Z0-9_]*(TOKEN|KEY|SECRET)/.test(
+           (n.parameters || {}).jsCode || ''));
+    ok('au moins un nœud Code lit un secret (sinon le contrôle ne mesure rien)',
+       lecteurs.length > 0, `${lecteurs.length} nœud(s)`);
 
-console.log('\n7. LE MOTIF EST CELUI DÉJÀ EN SERVICE, pas un motif inventé');
-{
-  // Si les cinq workflows de référence changeaient de convention, ce contrôle
-  // tombe et on saurait qu'il faut s'aligner.
-  const REF = ['Credits_Debit', 'Credits_Refund', 'DISCORD_-_DM_Resolve',
-               'GUILD_-_Credits_Exhausted_Notification', 'GUILD_-_Member_Leave_Credits'];
-  let trouves = 0;
-  for (const f of REF) {
-    const p = path.join(RACINE, 'workflows', f + '.json');
-    if (!fs.existsSync(p)) continue;
-    const w = JSON.parse(fs.readFileSync(p, 'utf8'));
-    if (w.nodes.some((n) => ((n.parameters || {}).headerParameters || {}).parameters
-        && n.parameters.headerParameters.parameters.some((h) => h.name === 'X-Service-Token')))
-      trouves++;
-  }
-  ok('les workflows de référence utilisent bien X-Service-Token', trouves >= 4,
-     `${trouves} workflow(s) sur ${REF.length}`);
-}
+    for (const n of lecteurs) {
+      const its = [{ json: { _tranche: 0, _nbTranches: 2, _taille: 200, _chunksAvant: 0,
+                             url: 'http://mcp.test/api/rag/chunks', charge: { chunks: [] } } }];
+      const faux = { all: () => its, first: () => its[0], item: its[0] };
+      const ctx = { tenant_id: 'WXCE7EBS', chunk_count: 400,
+                    callback_urls: { progress: 'https://chat.test/p' } };
+      // Le httpRequest espionné rend une erreur BAVARDE : c'est le cas qui fuit,
+      // si fuite il y a. Un nœud qui recopierait `e.message` tel quel échouerait.
+      const espion = async () => {
+        const e = new Error('403 - refused, headers {"X-Service-Token":"' + SENTINELLE + '"}');
+        e.statusCode = 403;
+        e.config = { headers: { 'X-Service-Token': SENTINELLE } };
+        throw e;
+      };
+      const f = new Function('$input', '$', '$env',
+        'return (async () => {' + n.parameters.jsCode + '})();');
+      let trace;
+      try {
+        const sortie = await f.call({ helpers: { httpRequest: espion } }, faux,
+          () => ({ all: () => [{ json: ctx }], first: () => ({ json: ctx }), item: { json: ctx } }),
+          ENV);
+        trace = JSON.stringify(sortie);
+      } catch (e) {
+        trace = 'LEVÉE ' + String(e && e.message);
+      }
+      ok(`« ${n.name} » — la sentinelle n’apparaît pas dans sa sortie`,
+         trace.indexOf(SENTINELLE) === -1, trace.slice(0, 220));
+      ok(`« ${n.name} » — ni fragment de 16 caractères de la sentinelle`,
+         trace.indexOf(SENTINELLE.slice(0, 16)) === -1, trace.slice(0, 220));
+    }
 
-console.log(`\n${reussis} contrôles réussis, ${echoues} échoués`);
-process.exit(echoues === 0 ? 0 : 1);
+    // Et le motif à proscrire reste proscrit : le jeton ne doit pas transiter par
+    // un champ d'item, où il serait enregistré à CHAQUE exécution.
+    const parItem = WF.nodes.filter((n) => n.type === 'n8n-nodes-base.code'
+      && /(service_token|serviceToken)\s*:/.test((n.parameters || {}).jsCode || ''));
+    egal('aucun nœud Code ne publie un champ service_token', parItem.map((n) => n.name), []);
+  }
+
+  console.log('\n5. ⚠️ NON-RÉGRESSION — fullResponse change la forme de la réponse');
+  {
+    // `Callback Progress (10%)` alimente `Extract Content`. Avec fullResponse,
+    // $json devient { body, headers, statusCode }. Si `Extract Content` lisait
+    // $json ou $input, il casserait — mesuré : il ne lit QUE
+    // $('Prepare Callback Start').
+    const ec = noeud('Extract Content');
+    ok('Extract Content existe', !!ec);
+    if (ec) {
+      const c = ec.parameters.jsCode;
+      ok('⚠️ Extract Content ne lit ni $json ni $input',
+         !/\$json|\$input/.test(c),
+         'il lirait la réponse du rappel, dont la forme change');
+      ok('il ne lit que Prepare Callback Start',
+         JSON.stringify([...new Set((c.match(/\$\('([^']+)'\)/g) || [])
+           .map((m) => m.slice(3, -2)))]) === JSON.stringify(['Prepare Callback Start']),
+         `référence ${JSON.stringify([...new Set((c.match(/\$\('([^']+)'\)/g) || []))])}`);
+    }
+    // Les trois autres rappels sont terminaux : personne ne lit leur sortie.
+    for (const nom of ['Callback Complete', 'Callback Error', 'Callback Refus']) {
+      const aval = ((WF.connections[nom] || {}).main || [])
+        .flatMap((s) => (s || []).map((c) => c.node));
+      egal(`${nom} : terminal, aucun aval à casser`, aval, []);
+    }
+  }
+
+  console.log('\n6. CE QUI NE DOIT PAS BOUGER');
+  {
+    // X-Tenant-ID est exigé par verify_n8n_auth en plus du jeton.
+    for (const nom of RAPPELS) {
+      const n = noeud(nom);
+      if (!n) continue;
+      ok(`${nom} : X-Tenant-ID conservé`, !!entete(n, 'X-Tenant-ID'),
+         `en-têtes = ${JSON.stringify(enTetes(n).map((x) => x.name))}`);
+      ok(`${nom} : Content-Type conservé`, !!entete(n, 'Content-Type'));
+    }
+    // `Envoyer Chunks (MCP)` vise MCP, pas chat.api : il garde SON jeton, celui du
+    // payload. Lui poser X-Service-Token serait une confusion de destinataire.
+    const mcp = noeud('Envoyer Chunks (MCP)');
+    ok('Envoyer Chunks (MCP) : pas de X-Service-Token', !entete(mcp, 'X-Service-Token'),
+       `en-têtes = ${JSON.stringify(enTetes(mcp).map((x) => x.name))}`);
+    ok('Envoyer Chunks (MCP) : garde son Authorization Bearer',
+       !!entete(mcp, 'Authorization'));
+    ok('Envoyer Chunks (MCP) : garde son fullResponse',
+       reponse(mcp).fullResponse === true);
+  }
+
+  console.log('\n7. LE MOTIF EST CELUI DÉJÀ EN SERVICE, pas un motif inventé');
+  {
+    // Si les cinq workflows de référence changeaient de convention, ce contrôle
+    // tombe et on saurait qu'il faut s'aligner.
+    const REF = ['Credits_Debit', 'Credits_Refund', 'DISCORD_-_DM_Resolve',
+                 'GUILD_-_Credits_Exhausted_Notification', 'GUILD_-_Member_Leave_Credits'];
+    let trouves = 0;
+    for (const f of REF) {
+      const p = path.join(RACINE, 'workflows', f + '.json');
+      if (!fs.existsSync(p)) continue;
+      const w = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (w.nodes.some((n) => ((n.parameters || {}).headerParameters || {}).parameters
+          && n.parameters.headerParameters.parameters.some((h) => h.name === 'X-Service-Token')))
+        trouves++;
+    }
+    ok('les workflows de référence utilisent bien X-Service-Token', trouves >= 4,
+       `${trouves} workflow(s) sur ${REF.length}`);
+  }
+
+  console.log(`\n${reussis} contrôles réussis, ${echoues} échoués`);
+  process.exit(echoues === 0 ? 0 : 1);
+
+})();

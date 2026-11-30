@@ -17,6 +17,34 @@ copie périmée du câblage dans `activeVersion` (250 workflows sur 269).
 """
 import json, re, sys
 
+
+def sans_commentaires_de_tete(code):
+    """Retire les commentaires de DOCUMENTATION d'un `jsCode`, et eux seuls.
+
+    Écarte une ligne dont le premier caractère non blanc est `//`, et les lignes
+    d'un bloc `/* … */` dont le `/*` ouvre une ligne. Tout le reste est conservé
+    tel quel : un `//` ou un `/*` en milieu de ligne peut vivre dans une chaîne
+    (`'http://…'`) ou dans un littéral d'expression régulière, et un analyseur
+    approximatif y avalerait du code. On préfère un faux positif résiduel à une
+    référence morte passée sous silence.
+    """
+    sortie, dans_bloc = [], False
+    for ligne in code.split('\n'):
+        nu = ligne.lstrip()
+        if dans_bloc:
+            if '*/' in ligne:
+                dans_bloc = False
+            continue
+        if nu.startswith('/*'):
+            if '*/' not in nu[2:]:
+                dans_bloc = True
+            continue
+        if nu.startswith('//'):
+            continue
+        sortie.append(ligne)
+    return '\n'.join(sortie)
+
+
 def controler(chemin):
     wf = json.load(open(chemin))
     noms = {n['name'] for n in wf['nodes']}
@@ -55,8 +83,27 @@ def controler(chemin):
             soucis.append(f"nœud ORPHELIN, jamais atteint — {n['name']!r}")
 
     # Références $('…') vers des nœuds absents.
+    #
+    # ⚠️ LES COMMENTAIRES SONT ÉCARTÉS, et c'est un correctif, pas un confort.
+    # Le contrôle lisait le `jsCode` entier, donc la DOCUMENTATION comptait comme
+    # du code : un commentaire qui explique « `$('Tag Content').item` ne marche
+    # plus ici » ou qui écrit `$('X')` en exemple générique faisait échouer le
+    # contrôle, sur un workflow parfaitement câblé. C'est la cinquième fois ce
+    # mois-ci qu'un contrôle « cette chaîne ne doit apparaître nulle part »
+    # attrape sa propre explication ; un contrôle qui crie sur du texte entraîne
+    # à l'ignorer, et c'est ainsi qu'on finit par ne plus le lancer.
+    #
+    # LA RÈGLE EST VOLONTAIREMENT CONSERVATRICE : on n'écarte que les lignes dont
+    # le premier caractère non blanc est `//`, et les blocs `/* … */` dont le
+    # `/*` ouvre une ligne. Aucun code n'est donc jamais retiré — pas même un
+    # commentaire en fin de ligne, qu'on préfère garder au prix d'un faux positif
+    # plutôt que de risquer d'avaler une vraie référence. Un faux positif fait
+    # perdre une minute ; un faux négatif laisse partir une branche morte.
     for n in wf['nodes']:
-        for ref in set(re.findall(r"\$\(\s*'([^']+)'\s*\)", json.dumps(n.get('parameters', {}), ensure_ascii=False))):
+        params = dict(n.get('parameters', {}) or {})
+        if isinstance(params.get('jsCode'), str):
+            params['jsCode'] = sans_commentaires_de_tete(params['jsCode'])
+        for ref in set(re.findall(r"\$\(\s*'([^']+)'\s*\)", json.dumps(params, ensure_ascii=False))):
             if ref not in noms:
                 soucis.append(f"{n['name']!r} référence $('{ref}') qui n'existe pas")
 
@@ -67,4 +114,11 @@ def controler(chemin):
     return not soucis
 
 if __name__ == '__main__':
-    sys.exit(0 if all(controler(c) for c in sys.argv[1:]) else 1)
+    # ⚠️ `all(générateur)` COURT-CIRCUITE : sur `workflows/*.json`, le contrôle
+    # s'arrêtait au PREMIER fichier fautif et ne regardait pas les suivants.
+    # On rendait donc « 1 problème » là où il y en avait peut-être vingt, et un
+    # appel sur tout le dépôt ne valait que jusqu'au premier échec. La liste
+    # force l'évaluation complète.
+    verdicts = [controler(c) for c in sys.argv[1:]]
+    print(f"\n{sum(verdicts)}/{len(verdicts)} workflow(s) sans défaut de câblage")
+    sys.exit(0 if all(verdicts) else 1)
