@@ -1,0 +1,90 @@
+# RAG - Ingest : les corps de rappel respectent enfin le schéma de chat.api.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-schemas-de-rappel.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#
+# RIEN À CONFIGURER. Aucune variable, aucun credential, aucun secret.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# LE DÉFAUT, MESURÉ EN SERVICE (exécution 1354994, 2026-11-30T13:36:09Z)
+#
+#   POST https://apistaging.azy.solutions/api/n8n/rag-sources/src_071788…/error
+#   ⇒ 400  {"error":{"code":1103,"message":"Erreur de validation des données…"}}
+#      field_errors :
+#        error_code   missing          Field required
+#        success      extra_forbidden  Extra inputs are not permitted
+#        source_id    extra_forbidden  Extra inputs are not permitted
+#
+# ⚠️⚠️ CE N'ÉTAIT PAS UN 401, ET C'EST CE QUI A CLOS LA JOURNÉE.
+#   `verify_n8n_auth` a ACCEPTÉ notre `X-Service-Token` : la requête est allée
+#   jusqu'à la validation du corps. Donc la valeur de `BACKEND_SERVICE_TOKEN` est
+#   bien une ligne active de `public.service_tokens`, et il n'y avait aucun jeton
+#   à créer ni à écraser. Franck a eu raison de refuser de provisionner avant de
+#   mesurer : on a économisé un secret de production inutile.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# LES SCHÉMAS EXACTS, donnés par api (app/schemas/rag_source_schemas.py,
+# `extra="forbid"` sur progress et error) :
+#
+#   /progress   requis  progress_percent (entier 0–100)
+#                       status ∈ pending | transcription | embedding | indexing
+#               option  message (≤ 500)
+#               ⚠️ chunk_count INTERDIT
+#
+#   /complete   requis  chunk_count (entier ≥ 0, zéro accepté)
+#               option  duration_seconds | duration_ms, success (ignoré),
+#                       chunks_indexed, collection, chunks
+#               réponses : 200 {"success": true} · 409 already_indexed
+#                          · 404 source_not_found
+#
+#   /error      requis  error_code (TEXTE libre ≤ 100), error_message (≤ 4000)
+#               option  stage (≤ 50)
+#               ⚠️ success ET source_id INTERDITS (source_id est dans le chemin)
+#
+# CE QUI EST CORRIGÉ — TROIS préparateurs sur quatre
+#   Prepare Callback Start   `chunk_count` retiré
+#   Prepare Callback Error   { error_code, error_message, stage }, plus de
+#                            `success` ni `source_id`
+#   Prepare Callback Refus   idem, stage `validate`
+#
+#   ✅ Prepare Callback Complete : DÉJÀ conforme, INCHANGÉ. Vérifié, pas supposé.
+#
+# ⚠️ TROIS SUR QUATRE ÉTAIENT REFUSÉS, ET PERSONNE NE L'AVAIT VU. Aucune
+#   ingestion n'allait jamais jusqu'à `complete`, et `fullResponse` manquait sur
+#   les nœuds HTTP : le `statusCode` n'était pas lisible et `neverError` étouffait
+#   le reste. Le défaut d'OBSERVABILITÉ a masqué le défaut de CONTRAT pendant des
+#   mois. C'est #602 qui a rendu l'un visible, et c'est ce réimport qui corrige
+#   l'autre.
+#
+# ⚠️ LES CODES SONT DISTINCTS DE CEUX DE mcp, délibérément. mcp émet
+#   `n8n_http_4xx`, `n8n_http_401`, `n8n_unreachable` (stage `relay`) par son
+#   filet azy.mcp#906. Le code stocké dans la source est `[stage] code: message` :
+#   réutiliser les leurs rendrait les deux émetteurs indiscernables — exactement
+#   la confusion qu'on a passé la journée à démêler.
+#
+#       n8n_payload_invalid    stage validate   charge refusée par nous
+#       n8n_processing_failed  stage process    échec d'extraction/découpage/index
+#
+# ⚠️ ON NE DEVINE PAS LE STAGE sur la branche de traitement. `Prepare Callback
+#   Error` est alimenté par QUATRE nœuds (Extract Content, Chunk Text, Tag
+#   Content, Vérifier Envoi) et n8n ne dit pas lequel a échoué. Un stage précis
+#   serait inventé, et il serait stocké TEL QUEL dans la source : il mentirait.
+#   On émet `process`, vague et vrai, avec le message d'origine verbatim qui nomme
+#   l'étape réelle. Mieux vaut un stage vague et juste qu'un stage précis et faux.
+#   Verrouillé par le bloc 5 de la suite.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_schemas_de_rappel.js       → 49 contrôles, 0 échec
+#                                                           (avant : 35 / 13 échecs)
+#   node scripts/test/test_rag_rappels_authentifies.js    → 47, 0 échec
+#   node scripts/test/test_rag_exigence_openai_obsolete.js → 45, 0 échec
+#   node scripts/test/test_rag_signature_brute.js         → 28, 0 échec
+#   node scripts/test/test_rag_chunks.js                  → tous les contrôles passent
+#
+#   Puis demander un e2e à api : le rappel /error doit rendre 200 {"success":true}
+#   au lieu du 400. C'est la mesure qui permettra à mcp de restreindre son #906.
+RAG_-_Ingest_(RFC-099)
