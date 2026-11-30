@@ -67,7 +67,13 @@ function exec(src, entree, refs = {}, env = {}) {
 const PAYLOAD = {
   source_id: 'src_1', tenant_id: 't1', guild_id: 'g1', bot_id: 'b1', scope_id: 'sc1',
   active: true, file_type: 'pdf', url: 'https://exemple.test/doc.pdf',
-  callback_urls: { progress: 'https://api/cb/pg', complete: 'https://api/cb/ok', error: 'https://api/cb/ko' },
+  // ⚠️ Depuis le contrôle d'hôte des rappels (azy.daily#757), ces URL doivent
+  // respecter la forme exacte attendue — hôte sur la liste blanche et chemin
+  // `/api/n8n/rag-sources/<source_id>/<role>`. Voir test_rag_hote_de_rappel.js.
+  callback_urls: {
+    progress: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_1/progress',
+    complete: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_1/complete',
+    error: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_1/error' },
   mcp_api_url: 'https://mcp.test/',
   service_token: 'svc-abc',
   embedding_provider: 'mistral', embedding_model: 'mistral-embed',
@@ -75,7 +81,8 @@ const PAYLOAD = {
   openai_api_key: 'sk-oai',
 };
 const valider = p =>
-  exec(code('Validate Payload'), {}, { 'Verify HMAC': { body: p } })[0].json;
+  exec(code('Validate Payload'), {}, { 'Verify HMAC': { body: p } },
+       { RAG_CALLBACK_HOSTS: 'apistaging.azy.solutions' })[0].json;
 
 console.log('\n1. contrat d’entrée — ce qui manque est nommé');
 {
@@ -84,7 +91,19 @@ console.log('\n1. contrat d’entrée — ce qui manque est nommé');
   controle('barre oblique finale retirée de l’URL MCP', ok.mcp_api_url, 'https://mcp.test');
   controle('embedder porté', ok.embedding,
     { provider: 'mistral', model: 'mistral-embed', dims: 1024, api_key: 'sk-mistral' });
-  controle('openai_api_key conservé pour l’extraction', ok.openai_api_key, 'sk-oai');
+  // ⚠️ CE CONTRÔLE ÉTAIT INVERSÉ, et il affirmait quelque chose de faux.
+  // Il vérifiait que `openai_api_key` est « conservé pour l'extraction ». Mesuré :
+  // `Extract Content` ne contient AUCUNE occurrence d'« openai », et aucun nœud du
+  // workflow ne lit cette clé — les seules mentions restantes sont des
+  // commentaires. L'exigence et la propagation datent d'AVANT #223, quand n8n
+  // vectorisait lui-même ; depuis, les embeddings utilisent `embedding_api_key`.
+  // La suite encodait donc une hypothèse, pas une mesure.
+  //
+  // Retourné en garde-fou : la clé ne doit PLUS ressortir, parce qu'une seconde
+  // copie d'un champ de forme « credential » dans les données d'exécution (lisibles
+  // par `GET /executions/{id}?includeData=true`) ne sert personne.
+  controle('openai_api_key N’EST PLUS propagée (personne ne la lit)',
+    'openai_api_key' in ok, false);
   controle('plus aucune config Qdrant', 'qdrant' in ok, false);
 
   // Plusieurs serveurs MCP existent : aucun défaut d'environnement n'est possible,

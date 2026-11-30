@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+/**
+ * `RAG - Ingest` EXIGEAIT UNE CLÉ QU'IL NE LIT NULLE PART.
+ *
+ *     node scripts/test/test_rag_exigence_openai_obsolete.js
+ *
+ * LE DÉFAUT
+ *
+ *     if (!openaiApiKey) errors.push('openai_api_key requis (BYOT embeddings)');
+ *
+ * Mesuré sur le workflow EN BASE : la chaîne `openai_api_key` / `openaiApiKey`
+ * n'apparaît que dans `Validate Payload`, et NULLE PART ailleurs dans les 27
+ * nœuds. On refuse une ingestion faute d'une clé qu'on ne transmet à personne.
+ *
+ * ⚠️ POURQUOI ELLE EST OBSOLÈTE, daté par git :
+ *
+ *     « openai_api_key requis »  → 3ef3ddb8  (sortir require/process.env du sandbox)
+ *     « embedding_provider requis » → 49c2e95a (= le commit #223)
+ *
+ * `3ef3ddb8` est ANTÉRIEUR à #223. À l'époque, n8n vectorisait lui-même et avait
+ * réellement besoin d'une clé OpenAI. #223 a déplacé l'indexation chez MCP : les
+ * embeddings se font désormais avec `embedding_api_key`, que `Préparer Tranches`
+ * transmet effectivement. Le message « BYOT embeddings » décrit un travail que ce
+ * workflow ne fait plus.
+ *
+ * L'IMPACT, MESURÉ EN SERVICE le 2026-11-30 — c'était l'un des DEUX derniers
+ * obstacles à l'ingestion RAG de staging. Exécution 1354592, e2e d'api :
+ *
+ *     erreurs de charge = ['service_token requis (BYOT, relayé en Authorization: Bearer)',
+ *                          'openai_api_key requis (BYOT embeddings)']
+ *
+ * et le corps portait bien `openai_api_key: null` — la clé traverse toute la
+ * chaîne chat.api → MCP → n8n avec une valeur nulle, et c'est NOTRE validation
+ * qui la refuse. L'autre obstacle (`service_token`) est chez MCP.
+ *
+ * ⚠️ ON ARRÊTE AUSSI DE LA RECOPIER DANS LA SORTIE. `Validate Payload` plaçait
+ * `openai_api_key` dans son propre retour, ce qui en fait une SECONDE copie dans
+ * les données d'exécution — lisibles par `GET /executions/{id}?includeData=true`.
+ * Le corps du webhook en garde une, qu'on ne peut pas empêcher ; celle-là, si.
+ * C'est le même raisonnement que pour `qdrant_target` : un champ de forme
+ * « credential » que personne ne lit n'a rien à faire dans un journal.
+ *
+ * ⚠️ CE QUE CETTE SUITE PROTÈGE EN PRIORITÉ (blocs 2 à 5) : les DOUZE autres
+ * exigences. Retirer la mauvaise est facile ; en retirer une de trop ferait
+ * partir des documents dans le mauvais espace vectoriel, ce qui ne se voit qu'à
+ * l'usage — la recherche ne rend rien, sans qu'aucune erreur n'ait été levée.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const RACINE = path.resolve(__dirname, '..', '..');
+let reussis = 0, echoues = 0;
+function ok(nom, condition, detail) {
+  if (condition) { reussis++; }
+  else { echoues++; console.log(`  ❌ ${nom}` + (detail ? `\n       ${detail}` : '')); }
+}
+const egal = (nom, a, b) => ok(nom, JSON.stringify(a) === JSON.stringify(b),
+  `attendu ${JSON.stringify(b)}, obtenu ${JSON.stringify(a)}`);
+
+const WF = JSON.parse(fs.readFileSync(
+  path.join(RACINE, 'workflows', 'RAG_-_Ingest_(RFC-099).json'), 'utf8'));
+const noeud = (nom) => WF.nodes.find((x) => x.name === nom) || null;
+
+/** Rejoue `Validate Payload` EXTRAIT du JSON, derrière `Verify HMAC`. */
+function valider(body) {
+  const n = noeud('Validate Payload');
+  if (!n) return { _absent: true };
+  const item = { json: { body: body, headers: {}, params: {}, query: {} } };
+  const faux = { first: () => item, all: () => [item], item: item };
+  const f = new Function('$input', '$', '$env',
+    'return (async () => {\n' + n.parameters.jsCode + '\n})();');
+  return f.call({}, faux, (autre) => {
+    if (autre !== 'Verify HMAC') throw new Error(`nœud « ${autre} » non fourni`);
+    return faux;
+  }, { RAG_CALLBACK_HOSTS: 'apistaging.azy.solutions' })
+    .then((r) => (Array.isArray(r) ? (r[0].json || r[0]) : (r.json || r)));
+}
+
+/** Une charge COMPLÈTE au contrat d'aujourd'hui, openai_api_key exclue. */
+const COMPLET = () => ({
+  source_id: 'src_essai', tenant_id: 'WXCE7EBS', scope_id: 'scope_essai',
+  active: true, file_type: 'md', url: 'https://exemple.test/x.md',
+  // ⚠️ Hôte conforme à la liste blanche posée par le contrôle d'hôte des rappels
+  // (azy.daily#757) : sans ça, `Validate Payload` refuserait pour une AUTRE
+  // raison et cette suite ne mesurerait plus ce qu'elle annonce.
+  callback_urls: {
+    progress: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_essai/progress',
+    complete: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_essai/complete',
+    error: 'https://apistaging.azy.solutions/api/n8n/rag-sources/src_essai/error',
+  },
+  mcp_api_url: 'http://llm.local:8002', service_token: 'jeton-mcp',
+  embedding_provider: 'openai', embedding_model: 'text-embedding-3-small',
+  embedding_dims: 1536, embedding_api_key: 'cle-embedding',
+});
+const sans = (cle) => { const b = COMPLET(); delete b[cle]; return b; };
+const err = (vi, motif) => (vi.errors || []).filter((e) => motif.test(e));
+
+(async () => {
+
+console.log('\n1. ⚠️ LE DÉFAUT — une charge complète SANS openai_api_key doit passer');
+{
+  // Le cas mesuré en service (exécution 1354592) : la clé arrive à null, et
+  // c'est notre validation qui refuse.
+  const vi = await valider(COMPLET());
+  ok('la charge est VALIDE', vi.valid === true,
+     `errors = ${JSON.stringify(vi.errors)}`);
+  egal('aucune erreur ne parle d’openai', err(vi, /openai/i), []);
+
+  // Et explicitement avec la valeur nulle telle qu'elle arrive réellement.
+  const nul = Object.assign(COMPLET(), { openai_api_key: null });
+  ok('openai_api_key: null est accepté', (await valider(nul)).valid === true);
+  const vide = Object.assign(COMPLET(), { openai_api_key: '' });
+  ok('openai_api_key: "" est accepté', (await valider(vide)).valid === true);
+}
+
+console.log('\n2. ⚠️ NON-RÉGRESSION — les DOUZE autres exigences refusent toujours');
+{
+  // Retirer une exigence de trop enverrait les documents dans le mauvais espace
+  // vectoriel, invisible au retrieval et sans erreur. Ce bloc vaut plus que le 1.
+  const CAS = [
+    ['source_id', /source_id/], ['tenant_id', /tenant_id/],
+    ['scope_id', /scope_id/], ['file_type', /file_type/],
+    ['active', /active/], ['callback_urls', /callback_urls/],
+    ['mcp_api_url', /mcp_api_url/], ['service_token', /service_token/],
+    ['embedding_provider', /embedding_provider/],
+    ['embedding_model', /embedding_model/],
+    ['embedding_dims', /embedding_dims/],
+    ['embedding_api_key', /embedding_api_key/],
+  ];
+  for (const [cle, motif] of CAS) {
+    const vi = await valider(sans(cle));
+    ok(`sans ${cle} : REFUSÉ`, vi.valid === false, `errors = ${JSON.stringify(vi.errors)}`);
+    ok(`sans ${cle} : le refus le nomme`, err(vi, motif).length >= 1,
+       `errors = ${JSON.stringify(vi.errors)}`);
+  }
+}
+
+console.log('\n3. ⚠️ `active: false` RESTE UNE VALEUR VALIDE, pas une absence');
+{
+  // Le test est contre undefined/null : un `false` légitime ne doit pas être
+  // confondu avec un champ manquant.
+  const vi = await valider(Object.assign(COMPLET(), { active: false }));
+  ok('active: false est accepté', vi.valid === true, JSON.stringify(vi.errors));
+  const vi2 = await valider(Object.assign(COMPLET(), { active: null }));
+  ok('active: null est refusé', vi2.valid === false);
+}
+
+console.log('\n4. LA SOURCE DU FICHIER — b2_file_key OU url, pas les deux exigées');
+{
+  const b1 = COMPLET(); delete b1.url; b1.b2_file_key = 'tenant/rag/x.md';
+  ok('b2_file_key seule suffit', (await valider(b1)).valid === true);
+  const b2 = COMPLET();   // url seule
+  ok('url seule suffit', (await valider(b2)).valid === true);
+  const b3 = COMPLET(); delete b3.url;
+  const vi = await valider(b3);
+  ok('aucune des deux : refusé', vi.valid === false);
+  ok('et le refus nomme les deux', err(vi, /b2_file_key|url/).length >= 1,
+     JSON.stringify(vi.errors));
+}
+
+console.log('\n5. LES EXIGENCES CONDITIONNELLES NE DEVIENNENT PAS INCONDITIONNELLES');
+{
+  // assemblyai n'est exigé que pour file_type meeting ; mistral jamais.
+  ok('mistral_api_key reste optionnelle', (await valider(COMPLET())).valid === true);
+  const reunion = Object.assign(COMPLET(), { file_type: 'meeting' });
+  const vi = await valider(reunion);
+  ok('file_type meeting SANS assemblyai : refusé', vi.valid === false,
+     JSON.stringify(vi.errors));
+  ok('et le refus nomme assemblyai', err(vi, /assemblyai/i).length === 1,
+     JSON.stringify(vi.errors));
+  const ok2 = Object.assign(reunion, { assemblyai_api_key: 'cle-aai' });
+  ok('file_type meeting AVEC assemblyai : valide', (await valider(ok2)).valid === true);
+}
+
+console.log('\n6. ⚠️ LA CLÉ INUTILISÉE N’EST PLUS RECOPIÉE DANS LA SORTIE');
+{
+  // Une seconde copie dans les données d'exécution, pour un champ que personne
+  // ne lit. Même raisonnement que pour `qdrant_target`.
+  const vi = await valider(Object.assign(COMPLET(), { openai_api_key: 'sk-ne-doit-pas-ressortir' }));
+  ok('la sortie ne porte plus openai_api_key',
+     !('openai_api_key' in vi), `clés = ${JSON.stringify(Object.keys(vi))}`);
+  ok('et la valeur n’apparaît nulle part dans la sortie',
+     JSON.stringify(vi).indexOf('sk-ne-doit-pas-ressortir') === -1);
+  // Les clés RÉELLEMENT utilisées en aval doivent, elles, rester transmises.
+  const avec = await valider(Object.assign(COMPLET(), {
+    mistral_api_key: 'm', assemblyai_api_key: 'a', b2_bucket_url: 'https://b2.test' }));
+  for (const c of ['mistral_api_key', 'assemblyai_api_key', 'b2_bucket_url'])
+    ok(`${c} est toujours transmise (lue par Extract Content)`, c in avec,
+       `clés = ${JSON.stringify(Object.keys(avec))}`);
+  ok('embedding est toujours transmis (lu par Préparer Tranches)',
+     !!(avec.embedding && avec.embedding.api_key));
+}
+
+console.log('\n7. AUCUN AUTRE NŒUD NE LIT openai_api_key — la preuve, pas l’hypothèse');
+{
+  // Si un jour quelqu'un la rebranche, ce contrôle tombe et le retrait de
+  // l'exigence devra être rediscuté.
+  const porteurs = WF.nodes.filter((n) => n.name !== 'Validate Payload'
+    && /openai_api_key|openaiApiKey/.test(JSON.stringify(n.parameters || {})));
+  egal('aucun nœud hors Validate Payload ne la mentionne',
+       porteurs.map((n) => n.name), []);
+}
+
+console.log(`\n${reussis} contrôles réussis, ${echoues} échoués`);
+process.exit(echoues === 0 ? 0 : 1);
+
+})();
