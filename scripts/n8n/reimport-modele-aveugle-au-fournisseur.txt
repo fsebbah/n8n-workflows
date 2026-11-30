@@ -1,0 +1,74 @@
+# Le repli `gpt-4o` ne vaut plus que pour openai : un fournisseur explicite sans
+# modèle est désormais un REFUS NOMMÉ, et non plus un envoi silencieux de
+# `gpt-4o` chez un autre fournisseur.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-modele-aveugle-au-fournisseur.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-modele-aveugle-au-fournisseur.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : Torah_Vocalization_Worker  ✅
+#                                      « Torah Vocalization Worker »  ❌
+#
+# LE DÉFAUT
+#   `Torah Vocalization Worker` / `Validate Input`, une seule ligne :
+#
+#       const model = body.model || 'gpt-4o';
+#
+#   Aucune mention du fournisseur. Mesuré en rejouant le code du JSON :
+#
+#       body = { provider: 'anthropic', provider_api_key: 'k', text: '…' }
+#       → model = "gpt-4o"      ⇒ envoyé à api.anthropic.com
+#
+#   Le fournisseur refuse un identifiant qu'il ne connaît pas, et l'échec se lit
+#   comme une panne du relais, pas comme un champ oublié par l'appelant.
+#
+# POURQUOI MAINTENANT
+#   plugin-torah s'apprêtait à basculer `LLM_PROVIDER_NEKUDOT_CLI` sur `anthropic`
+#   (claude-haiku-5-5) ou `mistral` (mistral-large-latest). Je leur ai dit
+#   d'envoyer `model` explicitement — ça suffit pour leur essai. Mais compter sur
+#   la discipline de l'appelant est exactement ce qui a coûté 49 % des appels de
+#   vocalisation la veille (réflexion Gemini, PR #598). Le code doit nommer ce qui
+#   manque.
+#
+# CE QUI NE CHANGE PAS, et c'est l'essentiel
+#   Le repli n'est pas supprimé, il est RESTREINT :
+#
+#       provider absent                        → openai + gpt-4o   INCHANGÉ
+#       provider 'openai', model absent        → gpt-4o            INCHANGÉ
+#       provider explicite non-openai, absent  → REFUS NOMMÉ       nouveau
+#
+#   Le chemin par défaut porte tout le trafic et l'invite est calibrée sur
+#   `gpt-4o` : il rend exactement ce qu'il rendait hier, à la nekuda près. Les
+#   blocs 2, 3, 5, 7 et 9 de la suite verrouillent ça, et ils passaient DÉJÀ sur
+#   develop — ce sont de vrais garde-fous de non-régression, pas des contrôles
+#   écrits pour l'occasion.
+#
+# ⚠️ LE REFUS NE POSE AUCUNE VALEUR : `model` vaut null, pas 'gpt-4o'.
+#   `Recoller Vocalisation` fait `metaRelais.model || prevData.model || 'gpt-4o'` ;
+#   une valeur posée au refus réapparaîtrait dans `vocalized_by`, donc EN BASE,
+#   sur une requête qu'on vient justement de refuser.
+#
+# TROUVÉ EN ÉCRIVANT LA SUITE, en plus du défaut annoncé : `model: '   '` (blancs)
+#   traversait l'ancien `||` et partait tel quel chez le fournisseur. Une chaîne
+#   vide ou blanche compte maintenant comme absente.
+#
+# PORTÉE : le mode SIMPLE et le mode LOT, qui ont deux sorties distinctes dans le
+#   nœud. Une règle posée sur une seule des deux aurait été le défaut `segment_id`
+#   de la veille à nouveau (six nœuds pour une seule clé) — bloc 8 de la suite.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT — les 11 suites qui chargent ce workflow
+#   node scripts/test/test_modele_aveugle_au_fournisseur.js   → 54 contrôles, 0 échec
+#   node scripts/test/test_vocalisation_reflexion_gemini.js   → 34, 0 échec
+#   node scripts/test/test_vocalisation_segment_id.js         → 30, 0 échec
+#   node scripts/test/test_vocalisation_lot.js                → 110, 0 échec
+#   node scripts/test/test_vocalisation_raisonnement.js       → 52, 0 échec
+#   node scripts/test/test_reprise_429_appels_llm.js          → 38, 0 échec
+#   node scripts/test/test_torah_vocalisation_multi_provider.js → 108, 0 échec
+#   node scripts/test/test_torah_traduction_multi_provider.js → 193, 0 échec
+#   node scripts/test/test_476_events_correlation.js          → 18 ok, 0 échec
+#   node scripts/test/test_vocalisation_longue.js             → tous les contrôles passent
+#   node scripts/test/test_evenement_vocalisation_dialecte.js → tout passe
+Torah_Vocalization_Worker
