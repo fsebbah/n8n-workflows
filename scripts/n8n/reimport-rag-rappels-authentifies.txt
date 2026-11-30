@@ -1,0 +1,104 @@
+# RAG - Ingest : les quatre rappels vers chat.api s'authentifient enfin, et un
+# refus de leur part devient LISIBLE.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-rappels-authentifies.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-rappels-authentifies.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#
+# RIEN À CRÉER, RIEN À CONFIGURER. `BACKEND_SERVICE_TOKEN` existe déjà dans
+# l'environnement n8n (docker/.env.local.example l'y déclare) et alimente déjà
+# l'en-tête `X-Service-Token` de cinq workflows du parc.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# LE DÉFAUT, MESURÉ EN SERVICE (exécution 1354592, 2026-11-30T11:13:26Z)
+#
+#     POST https://apistaging.azy.solutions/api/n8n/rag-sources/src_484…/error
+#     ⇒ {"detail": "Token CSRF manquant"}
+#
+#   Le rappel partait, atteignait la route, et se faisait refuser. Le passage de
+#   la source à `error` qu'avait observé api venait du filet de mcp (azy.mcp#906),
+#   pas de nous.
+#
+#   La cause n'est PAS un CSRF à obtenir : le middleware CSRF de chat.api SAUTE
+#   dès qu'un en-tête d'authentification est présent. Le message signifiait
+#   « aucune authentification du tout ».
+#
+# ⚠️ ET CE N'ÉTAIT PAS UN NŒUD, C'ÉTAIT LES QUATRE :
+#
+#     Callback Progress (10%)   [Content-Type, X-Tenant-ID]   aucun jeton
+#     Callback Complete         [Content-Type, X-Tenant-ID]   aucun jeton
+#     Callback Error            [Content-Type, X-Tenant-ID]   aucun jeton
+#     Callback Refus            [Content-Type, X-Tenant-ID]   aucun jeton
+#
+#   Les trois premiers existaient depuis bien avant ce correctif. `progress`,
+#   `complete` et `error` étaient donc refusés de la même façon depuis toujours,
+#   et aucune exécution ne prouve le contraire : aucune ingestion n'est jamais
+#   allée jusqu'à `complete`.
+#
+# ⚠️⚠️ LA CONSÉQUENCE LA PLUS GRAVE N'EST PAS L'ERREUR, C'EST LA RÉUSSITE.
+#   `Callback Complete` portant les mêmes en-têtes, une ingestion COMPLÈTE
+#   laissait la source en `pending`. L'ingestion RAG ne pouvait pas aboutir, quoi
+#   qu'on corrige ailleurs. C'est CE réimport qui débloque le chemin.
+#
+# POURQUOI PERSONNE NE L'A VU PENDANT DES MOIS
+#   Les quatre nœuds portent `neverError: true` et aucun ne portait
+#   `fullResponse`. Sans `fullResponse`, n8n ne rend pas le `statusCode` : un 403
+#   était indétectable, et `neverError` empêchait toute alerte. Le rappel
+#   « réussissait » toujours. Même famille que `onError` masquant le statut HTTP
+#   (#442) : un garde-fou qui se lit comme une protection et masque l'échec.
+#
+#   `neverError` est VOLONTAIRE et on le GARDE : un chat.api en panne ne doit pas
+#   faire échouer notre branche d'erreur, qui est justement celle qui signale les
+#   pannes. `fullResponse` rend seulement le refus lisible.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# RIEN D'INVENTÉ : LE MOTIF ÉTAIT DÉJÀ EN SERVICE
+#
+#   api prescrivait de créer un jeton de service (`service_tokens_cli create`) et
+#   de monter un credential n8n. Mesuré avant d'écrire une ligne :
+#
+#     X-Service-Token        en-tête DÉJÀ utilisé par 5 workflows — Credits_Debit,
+#                            Credits_Refund, DISCORD - DM Resolve,
+#                            GUILD - Credits Exhausted, GUILD - Member Leave
+#     BACKEND_SERVICE_TOKEN  variable DÉJÀ posée, qui l'alimente
+#     BACKEND_API_URL        désigne DÉJÀ chat.api, et ne sert QUE des routes
+#                            /api/n8n/… — la famille exacte de nos rappels
+#
+#   La prescription réinventait l'existant. On reprend le motif en service.
+#
+# ⚠️ LE JETON EST LU DIRECTEMENT DANS L'EN-TÊTE, jamais recopié dans un nœud
+#   Code, et c'est un choix de conception : la sortie json d'un nœud Code est
+#   TOUJOURS enregistrée dans les données d'exécution (lisibles par
+#   `GET /executions/{id}?includeData=true`), alors qu'une expression d'en-tête
+#   n'y atterrit que si le nœud ÉCHOUE. Le faire passer par `Prepare Callback *`
+#   aurait garanti une copie en clair à chaque exécution.
+#
+# ⚠️ CE QUE CE RÉIMPORT NE PROUVE PAS, et qui reste à mesurer : que la valeur de
+#   `BACKEND_SERVICE_TOKEN` est acceptée par `verify_n8n_auth` pour CES routes.
+#   Les cinq workflows de référence l'utilisent contre chat.api, mais sur d'autres
+#   chemins. La première ingestion le dira — et c'est justement `fullResponse` qui
+#   rend la réponse lisible :
+#
+#     200 {"success": true}             ⇒ le sujet est clos
+#     401/403 + corps explicite         ⇒ le jeton n'a pas les bons scopes,
+#                                          à voir avec api
+#
+#   Relevé après la première ingestion :
+#     python3 -c "import importlib.util;s=importlib.util.spec_from_file_location('a','scripts/n8n/n8n_api.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);import json;r=m.api_request('GET','/executions?limit=3&workflowId=GyVzNBpnTYOsX8LQ');print([e['id'] for e in r.json()['data']])"
+#   puis lire `statusCode` dans la sortie de `Callback Complete`.
+#
+# ⚠️ PAS FAIT, décision de Franck : aucun contrôle de l'hôte des rappels. Les
+#   appelants sont internes, et l'endpoint de retour est fourni par api ou mcp
+#   dans le payload. On fait confiance à `callback_urls`.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_rappels_authentifies.js → 47 contrôles, 0 échec
+#                                                        (avant : 31 / 16 échecs)
+#   node scripts/test/test_rag_signature_brute.js      → 28, 0 échec
+#   node scripts/test/test_rag_chunks.js               → tous les contrôles passent
+RAG_-_Ingest_(RFC-099)
