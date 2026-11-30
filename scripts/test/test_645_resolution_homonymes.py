@@ -91,13 +91,33 @@ controle("le refus dit qu'aucun n'est actif", "aucun n'est actif" in dit, dit)
 # ⚠️ `iter_all_workflows` lève RuntimeError plutôt que de rendre une liste vide,
 # précisément pour qu'une erreur réseau ne ressemble pas à « ce workflow n'existe
 # pas » — ce qui ferait CRÉER un doublon au lieu de mettre à jour.
+#
+# ⚠️⚠️ CE CONTRÔLE ÉTAIT INVERSÉ, et il entérinait le défaut qu'il décrivait.
+# Il exigeait `None` sur une panne d'API — or `None` est précisément ce que
+# l'appelant lit comme « absent », donc ce qui déclenche la création. Le
+# commentaire ci-dessus nommait le risque (« ce qui ferait CRÉER un doublon ») et
+# la ligne du dessous l'acceptait.
+#
+# Le défaut s'est déclenché pour de vrai le 2026-11-30, sur un réimport de
+# `RAG - Ingest (RFC-099)` : « No existing workflow found » puis « Using DELETE +
+# IMPORT mode », sur un workflow qui existait. Il a survécu par chance.
+#
+# L'intention d'origine est donc CONSERVÉE et menée à son terme : une panne d'API
+# doit être PROPAGÉE, pour que l'appelant puisse refuser d'agir. Trois états —
+# trouvé, absent, indéterminé — là où `None` n'en distinguait que deux.
+# Voir scripts/test/test_reimport_api_muette.py.
 def tombe(limit=250):
     raise RuntimeError("API injoignable")
     yield
 n8n_api.iter_all_workflows = tombe
+leve = None
 with contextlib.redirect_stdout(io.StringIO()):
-    r = n8n_api.find_workflow_by_name("N")
-controle("API en panne → None (et non une liste vide silencieuse)", r is None, str(r))
+    try:
+        r = n8n_api.find_workflow_by_name("N")
+    except RuntimeError as e:
+        r, leve = None, e
+controle("API en panne → PROPAGÉE (jamais un None qui se lit « absent »)",
+         leve is not None, f"a rendu {r!r} au lieu de lever")
 
 print(f"\n{reussis} contrôles réussis, {echoues} échoués")
 sys.exit(1 if echoues else 0)
