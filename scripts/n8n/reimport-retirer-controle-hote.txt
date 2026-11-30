@@ -1,0 +1,62 @@
+# ⚠️ CORRECTIF URGENT — RAG - Ingest REFUSE TOUTE INGESTION.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-retirer-controle-hote.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#
+# CE QUI S'EST PASSÉ, et c'est de mon fait
+#
+#   J'avais proposé un contrôle de l'hôte des `callback_urls`, puis Franck l'a
+#   écarté : les appelants de ce webhook sont internes, et l'endpoint de retour est
+#   fourni par api ou mcp dans le payload. J'ai poussé le retrait dans le commit
+#   `26c00837` — mais la PR #601 a été mergée SANS lui : seul `cfc81991`, qui
+#   posait le contrôle, est arrivé sur develop. Le réimport a donc mis en service
+#   un garde-fou refusé, exigeant une variable qui n'existe nulle part.
+#
+#   Mesuré en service, exécution 1354966 (e2e d'api, src_c397d48dc468111d) :
+#
+#       hmac_valid = TRUE   hmac_voie = 'brute'
+#       erreurs de charge :
+#         · service_token requis (celui de mcp, légitime)
+#         · « RAG_CALLBACK_HOSTS n'est pas configure sur cette instance n8n »  ← MOI
+#       lastNodeExecuted : Prepare Callback Refus
+#       ⇒ le rappel n'a MÊME PAS été émis : ma garde l'a bloqué aussi
+#
+#   Donc : toute ingestion était refusée en 400, et la branche de rappel était
+#   muette — exactement le symptôme que les trois équipes traquaient depuis le
+#   matin, réintroduit par le correctif censé aider.
+#
+# CE QUE CE RÉIMPORT RETIRE
+#   · le contrôle d'hôte dans `Validate Payload` (57 lignes) ;
+#   · sa seconde copie dans `Prepare Callback Refus` (31 lignes), ramenée à la
+#     garde de schéma http(s) seule ;
+#   · l'option `redirect.followRedirects = false` sur les quatre rappels, qui
+#     venait du même commit refusé — retour au défaut n8n ;
+#   · la variable `RAG_CALLBACK_HOSTS` de `docker/.env.local.example`, la suite
+#     `test_rag_hote_de_rappel.js` et son fichier de réimport.
+#
+# CE QUE CE RÉIMPORT GARDE — les correctifs approuvés, intacts
+#   · #600  signature sur les octets bruts + refus visible en `error`
+#   · #601  retrait de l'exigence `openai_api_key`
+#   · #602  `X-Service-Token` + `fullResponse` sur les quatre rappels
+#
+# LA LEÇON, pour que je ne la réapprenne pas : un commit de retrait poussé sur une
+#   branche n'est pas un retrait livré. J'ai annoncé « #601 est réduite » après
+#   avoir poussé `26c00837`, sans vérifier qu'il était bien dans la PR mergée. Le
+#   contrôle qui manquait est à une commande :
+#       git log --oneline origin/develop -- workflows/RAG_-_Ingest_\(RFC-099\).json
+#   et il montrait `cfc81991` sans `26c00837`.
+#
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_rappels_authentifies.js    → 47 contrôles, 0 échec
+#   node scripts/test/test_rag_exigence_openai_obsolete.js → 45, 0 échec
+#   node scripts/test/test_rag_signature_brute.js         → 28, 0 échec
+#   node scripts/test/test_rag_chunks.js                  → tous les contrôles passent
+#
+#   Puis demander à api un e2e : l'erreur « RAG_CALLBACK_HOSTS » doit avoir
+#   disparu, et `Callback Refus` doit cette fois s'exécuter et rendre un
+#   `statusCode` lisible.
+RAG_-_Ingest_(RFC-099)

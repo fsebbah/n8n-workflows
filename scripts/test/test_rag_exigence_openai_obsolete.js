@@ -74,8 +74,7 @@ function valider(body) {
   return f.call({}, faux, (autre) => {
     if (autre !== 'Verify HMAC') throw new Error(`nœud « ${autre} » non fourni`);
     return faux;
-  }, { RAG_CALLBACK_HOSTS: 'apistaging.azy.solutions' })
-    .then((r) => (Array.isArray(r) ? (r[0].json || r[0]) : (r.json || r)));
+  }, {}).then((r) => (Array.isArray(r) ? (r[0].json || r[0]) : (r.json || r)));
 }
 
 /** Une charge COMPLÈTE au contrat d'aujourd'hui, openai_api_key exclue. */
