@@ -123,6 +123,19 @@ console.log('\n2. ⚠️ LE CODE D’ERREUR DISTINGUE LES CAUSES');
     ['injoignable', 'connect ETIMEDOUT 192.168.1.180:8002', 'n8n_mcp_unreachable'],
     ['jeton refusé', '401 - "{\\"error\\":\\"invalid_service_token\\"}"', 'n8n_mcp_auth_refused'],
     ['autre HTTP', '502 - {"err":"bad gateway"}', 'n8n_mcp_http_error'],
+    // ⚠️ azy.mcp#910 (en base le 2026-12-01, main@5cc18dc) : MCP refuse un corpus
+    // non indexable par un 422 dont le corps est FIXE et porte le jeton LITTÉRAL
+    // `embedder_unsupported` — que l'origine soit son code (provider inconnu, clé
+    // système absente) ou un 4xx du fournisseur (dims ≠ modèle). Sans ce
+    // classement, api reçoit `n8n_mcp_http_error` et part regarder le réseau pour
+    // une erreur de configuration de corpus.
+    ['embedder refusé', '422 - {"error":"embedder_unsupported","message":'
+      + '"embedder unsupported: provider inconnu, dimensions/modele refuses, ou'
+      + ' cle systeme absente"}', 'n8n_embedder_unsupported'],
+    // ⚠️ ET LE CONTRE-CAS, sans lequel le contrôle ci-dessus ne prouve rien : un
+    // 4xx SANS le jeton doit rester générique. Classer tout 4xx en « embedder »
+    // enverrait api réviser un corpus pour une panne qui n'a rien à voir.
+    ['4xx sans le jeton', '422 - {"error":"validation_failed"}', 'n8n_mcp_http_error'],
   ];
   for (const [libelle, brut, codeAttendu] of CAS) {
     const r = verifier([{ error: { message: brut } }]);
@@ -144,11 +157,55 @@ console.log('\n2. ⚠️ LE CODE D’ERREUR DISTINGUE LES CAUSES');
   } else ok('indexation incomplète : erreur levée', false, JSON.stringify(partiel.sortie));
 }
 
+console.log('\n2bis. ⚠️ LE REFUS D’EMBEDDER EST UNE PANNE D’INDEXATION, PAS DE TRAITEMENT');
+{
+  // Le corps fixe de MCP, tel qu'il part de azy.mcp#910 (main@5cc18dc).
+  const CORPS = { error: 'embedder_unsupported', message:
+    'embedder unsupported: provider inconnu, dimensions/modele refuses, ou cle'
+    + ' systeme absente, corpus non indexable en l etat' };
+
+  // Forme 1 : ce qu'on reçoit AUJOURD'HUI. Avec onError continueRegularOutput,
+  // le corps de MCP n'est pas dans `j.body` — il est noyé dans le message.
+  const noye = verifier([{ error: { message: '422 - ' + JSON.stringify(CORPS) } }]);
+  ok('corps noyé dans le message : erreur levée', !!noye.message);
+  if (noye.message) {
+    const p1 = preparer(noye.message);
+    egal('corps noyé : error_code', p1.body.error_code, 'n8n_embedder_unsupported');
+    // ⚠️ LE STAGE. Le refus naît dans `Vérifier Envoi`, donc à l'indexation. Un
+    // `process` enverrait api chercher à l'étage de l'extraction.
+    egal('corps noyé : stage index', p1.body.stage, 'index');
+  }
+
+  // Forme 2 : le jour où n8n livrera `{statusCode, body}` sur un 4xx — ou si la
+  // politique d'erreur du nœud change. Le classement NE DOIT PAS en dépendre.
+  const livre = verifier([{ statusCode: 422, body: CORPS }]);
+  ok('corps livré dans body : erreur levée', !!livre.message);
+  if (livre.message) {
+    const p2 = preparer(livre.message);
+    egal('corps livré : même error_code', p2.body.error_code, 'n8n_embedder_unsupported');
+    // ⚠️ La forme est PLATE (`error` est une chaîne). Sans lecture de `corps.message`,
+    // le détail retombait sur le message brut de n8n et perdait l'explication.
+    ok('corps livré : la phrase de MCP arrive jusqu’à api',
+       /corpus non indexable/.test(p2.body.error_message),
+       `error_message = ${JSON.stringify(p2.body.error_message)}`);
+  }
+
+  // ⚠️ CONTRE-CAS sur la forme livrée aussi : un 4xx dont le corps ne porte pas
+  // le jeton reste générique. Sans ce contrôle, la lecture de `corps` pourrait
+  // classer « embedder » tout ce qui a un champ `error`.
+  const autre = verifier([{ statusCode: 422, body: { error: 'validation_failed' } }]);
+  if (autre.message) {
+    egal('4xx livré sans le jeton : reste générique',
+         preparer(autre.message).body.error_code, 'n8n_mcp_http_error');
+  } else ok('4xx livré sans le jeton : erreur levée', false);
+}
+
 console.log('\n3. ⚠️ LES CODES NE COLLISIONNENT PAS AVEC CEUX DE mcp');
 {
   const MCP = ['n8n_http_4xx', 'n8n_http_401', 'n8n_unreachable'];
   const NOTRES = ['n8n_mcp_unreachable', 'n8n_mcp_auth_refused',
-                  'n8n_mcp_http_error', 'n8n_index_incomplete'];
+                  'n8n_mcp_http_error', 'n8n_index_incomplete',
+                  'n8n_embedder_unsupported'];
   for (const c of NOTRES)
     ok(`${c} : distinct de ceux de mcp`, MCP.indexOf(c) === -1);
   ok('et tous ≤ 100 caractères (limite chat.api)',
