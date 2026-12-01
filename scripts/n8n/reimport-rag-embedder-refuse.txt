@@ -1,0 +1,86 @@
+# RAG — un refus d'embedder est une erreur de CORPUS, plus une panne de réseau.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-embedder-refuse.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-embedder-refuse.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#                                      « RAG - Ingest (RFC-099) »  ❌
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# CE QUI DÉCLENCHE CE CORRECTIF
+#
+#   azy.mcp#910 est en base sur prod001 depuis le 2026-12-01 (main@5cc18dc).
+#   MCP refuse désormais en 422 un corpus qu'il ne peut pas indexer, avec un
+#   corps FIXE qui porte le jeton LITTÉRAL `embedder_unsupported` :
+#
+#     {"error":"embedder_unsupported","message":"embedder unsupported: provider
+#      inconnu, dimensions/modèle refusés, ou clé système absente — corpus non
+#      indexable en l'état"}
+#
+#   Les DEUX origines mènent au même jeton, c'est ce qui permet une seule
+#   branche de classement chez nous :
+#     — son code      : provider inconnu, clé système absente ;
+#     — le FOURNISSEUR : 4xx sur dimensions ≠ modèle (3072 demandé à
+#       `mistral-embed`, qui ne sort que du 1024). MCP ne relaie jamais le corps
+#       du fournisseur, il le remplace par le sien.
+#
+#   Sans ce correctif, `Vérifier Envoi` classait ce 422 en `n8n_mcp_http_error`
+#   et chat.api partait regarder le réseau et MCP pour une erreur de
+#   CONFIGURATION DE CORPUS. Le transport garde son code : 5xx, réseau et Qdrant
+#   restent `mcp_upstream_error` chez eux, `n8n_mcp_*` chez nous.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# DEUX NŒUDS TOUCHÉS, ET LE SECOND EST LE PIÈGE
+#
+#   ~ Vérifier Envoi          `classer()` reçoit le corps et rend
+#                             `n8n_embedder_unsupported` sur le jeton ; le détail
+#                             sait lire la forme PLATE de MCP (`error` est une
+#                             chaîne, pas un objet)
+#   ~ Prepare Callback Error  le code entre dans `CODES_CONNUS` et le stage
+#                             devient `index`
+#
+#   ⚠️ `CODES_CONNUS` est une ALLOW-LIST, pas une documentation. Un code absent
+#   de cette liste est silencieusement écrasé en `n8n_processing_failed` : le
+#   classement peut être parfait et api ne rien en voir. C'est arrivé en
+#   écrivant ce correctif, et seul le contrôle qui rejoue `Prepare Callback
+#   Error` l'a montré. Toute addition dans `Vérifier Envoi` se fait AUSSI ici.
+#
+#   ⚠️ Et le stage : `/^n8n_(mcp|index)/` ne capturait pas `embedder`, donc une
+#   panne d'indexation arrivait étiquetée `process` et api aurait cherché à
+#   l'étage de l'extraction.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# POURQUOI LE JETON EST CHERCHÉ DANS LE MESSAGE BRUT
+#
+#   Avec `onError: continueRegularOutput`, un 4xx n'émet PAS `{statusCode, body}`
+#   mais l'objet d'erreur de n8n, et le corps de MCP se retrouve NOYÉ dans la
+#   chaîne du message. Mesuré sur un 4xx réel, exécution 1355258 :
+#
+#       401 {"error":"invalid_service_token","detail":{…}}
+#
+#   Les DEUX formes sont donc classées — message brut et `j.body` — pour que le
+#   résultat ne change pas le jour où n8n livrera le corps.
+#
+#   La recherche se fait AVANT `assainir()`, qui remplace les deux-points par des
+#   espaces (n8n ne garde d'une erreur de Code node que ce qui suit le DERNIER
+#   « : »). Le message de MCP n'est jamais relayé tel quel : il est reconstruit,
+#   code en tête, sans adresse interne.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_message_erreur_lisible.js  → 49, 0 échec
+#   node scripts/test/test_rag_rappel_par_tranche.js      → 128, 0 échec
+#   node scripts/test/test_rag_schemas_de_rappel.js       →  49, 0 échec
+#   node scripts/test/test_rag_cle_embedding_ne_se_propage_plus.js → 45, 0 échec
+#   python3 scripts/n8n/verifier_cablage.py "workflows/RAG_-_Ingest_(RFC-099).json"
+#
+# DISCRIMINATION PROUVÉE — quatre régressions réintroduites une par une :
+#   A branche de classement retirée        → 3 échecs
+#   B code absent de CODES_CONNUS          → 4 échecs
+#   C stage laissé en (mcp|index)          → 1 échec
+#   D forme plate non lue dans le détail   → 1 échec
+RAG_-_Ingest_(RFC-099)
