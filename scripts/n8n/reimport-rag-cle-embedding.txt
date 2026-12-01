@@ -1,0 +1,116 @@
+# RAG — la clé d'embedding ne se propage plus dans les données d'exécution.
+#
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-cle-embedding.txt --dry-run
+#   python3 scripts/n8n/n8n_api.py batch-reimport \
+#       scripts/n8n/reimport-rag-cle-embedding.txt
+#
+# ⚠️ LE FICHIER-LISTE ATTEND LE STEM : RAG_-_Ingest_(RFC-099)  ✅
+#                                      « RAG - Ingest (RFC-099) »  ❌
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# CE QUI EST MESURÉ, ET QUI A DÉCLENCHÉ CE CORRECTIF
+#
+#   `embedding_api_key` apparaissait 29 fois dans les données stockées d'UNE
+#   exécution (1356171, depuis purgée), réparties sur 17 nœuds. Balayage des 24
+#   exécutions du workflow encore en base le 2026-11-30 : 202 occurrences sur
+#   14 exécutions, et UNE SEULE empreinte distincte.
+#
+#   Une seule empreinte sur 202 occurrences dit que ce n'est pas une clé par
+#   profil : c'est la clé SYSTÈME de la plateforme, posée par
+#   `embedder_fields(..., with_key=True)` de chat.api parce que MCP vectorise en
+#   direct et ne l'a pas.
+#
+#   n8n stocke les données d'exécution EN CLAIR : tout cela était relisible par
+#   GET /executions/<id>?includeData=true avec la clé API n8n.
+#
+#   Les 14 exécutions ont été purgées le 2026-12-01 (accord de Franck), balayage
+#   de contrôle derrière : 0 occurrence restante sur les 10 exécutions gardées.
+#   La rotation de la clé est de son côté.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ C'EST L'ÉTAPE 1 D'UN ORDRE OBLIGATOIRE — azy.daily#764
+#
+#       1. n8n       cesse d'EXIGER la clé, cesse de la propager   ← CE RÉIMPORT
+#       2. MCP       lit la clé système chez lui, cesse de l'exiger
+#       3. chat.api  cesse de l'envoyer
+#
+#   Dans cet ordre, les deux comportements coexistent à chaque étape : n8n
+#   transmet la clé si elle est là, ne la réclame pas si elle manque.
+#
+#   DANS L'AUTRE SENS, chat.api retire la clé alors que `Validate Payload`
+#   l'exige encore, et TOUTE l'ingestion tombe en 400. C'est la faute commise
+#   DEUX FOIS le 30/11 — sur `RAG_CALLBACK_HOSTS`, puis sur `service_token` :
+#   changer la source d'un secret sans retirer l'exigence correspondante.
+#
+#   ⚠️ api attend le signal « étape 1 EN BASE », pas « mergée ». Les prévenir
+#   APRÈS ce réimport, pas après la fusion.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# TROIS NŒUDS TOUCHÉS
+#
+#   ~ Validate Payload      ne LIT plus `body.embedding_api_key` et ne l'EXIGE
+#                           plus ; `embedding` ne porte que provider/model/dims
+#   ~ Préparer Tranches     `embedding_api_key` retiré de la charge (c'était 12
+#                           des 29 copies : la charge voyage dans la boucle)
+#   ~ Envoyer Chunks (MCP)  `jsonBody` injecte la clé au dernier moment, lue
+#                           dans le corps du webhook par $('Verify HMAC').first()
+#
+# ⚠️ POURQUOI LE NŒUD HTTP, ALORS QUE #609 DISAIT « Code node, pas nœud HTTP »
+#
+#   Ce n'est pas une contradiction : l'asymétrie de stockage est inverse selon
+#   ce qu'on veut cacher.
+#
+#     — la sortie json d'un Code node est TOUJOURS enregistrée ;
+#     — une expression RÉSOLUE de nœud HTTP n'atterrit dans les données
+#       d'exécution QUE si le nœud échoue.
+#
+#   #609 avait besoin d'INTERCALER un appel entre les tours sans déplacer
+#   `$json` : un Code node était la bonne réponse. Ici on veut qu'une valeur
+#   n'apparaisse nulle part sur succès : l'expression HTTP est la seule réponse.
+#
+#   ⚠️ CONTREPARTIE ASSUMÉE, et que je ne peux pas mesurer sans casser une
+#   ingestion réelle : sur ÉCHEC du nœud, avec `onError: continueRegularOutput`,
+#   la configuration de requête peut être recopiée dans l'item. Le risque passe
+#   de « à chaque exécution » à « sur échec d'envoi ». C'est un progrès net, pas
+#   une garantie.
+#
+#   ⚠️ `Object.assign({}, $json.charge, …)` SUR UN OBJET NEUF. Muter
+#   `$json.charge` rendrait la clé à nouveau visible dans les données du nœud
+#   précédent, et annulerait le correctif sans que rien ne le signale.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ CE QUE CE CORRECTIF NE FAIT PAS — un plancher de ~7 copies SUBSISTE
+#
+#       Webhook              1   le corps reçu, stocké verbatim
+#       Extraire Corps Brut  2   les octets bruts
+#       Compute HMAC         2   idem
+#       Compute HMAC (repli) 2   idem
+#
+#   La vérification de signature DOIT voir les octets reçus, et ces octets
+#   portent la clé tant que chat.api l'envoie. 29 → ~7, pas 29 → 0. Le zéro
+#   demande l'étape 3.
+#
+#   Hors de notre périmètre et non traité : la rétention des exécutions n8n, et
+#   la détention de la clé API n8n — c'est elle qui ouvre `includeData=true`.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ AVANT DE LANCER : `git status --porcelain` doit être VIDE.
+#
+# VÉRIFICATION APRÈS RÉIMPORT
+#   node scripts/test/test_rag_cle_embedding_ne_se_propage_plus.js  → 45, 0 échec
+#   node scripts/test/test_rag_chunks.js                            → tous passent
+#   node scripts/test/test_rag_exigence_openai_obsolete.js          → 44, 0 échec
+#   node scripts/test/test_rag_jeton_mcp_environnement.js           → 29, 0 échec
+#   node scripts/test/test_rag_rappel_par_tranche.js                → 128, 0 échec
+#   node scripts/test/test_rag_rappels_authentifies.js              →  50, 0 échec
+#   node scripts/test/test_rag_schemas_de_rappel.js                 →  49, 0 échec
+#   node scripts/test/test_rag_file_url_signee.js                   →  22, 0 échec
+#   node scripts/test/test_rag_signature_brute.js                   →  28, 0 échec
+#   node scripts/test/test_rag_message_erreur_lisible.js            →  37, 0 échec
+#   python3 scripts/n8n/verifier_cablage.py "workflows/RAG_-_Ingest_(RFC-099).json"
+#
+# SCORE DE LA NOUVELLE SUITE SUR LA BASE : 32 réussis, 13 ÉCHECS. Elle mesure
+#   bien le défaut ; les quatre régressions réintroduites une par une la font
+#   tomber (4, 2, 2 et 1 échec selon le nœud touché).
+RAG_-_Ingest_(RFC-099)

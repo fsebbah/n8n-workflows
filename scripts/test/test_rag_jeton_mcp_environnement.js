@@ -168,9 +168,23 @@ console.log('\n5. NON-RÉGRESSION — les autres exigences tiennent toujours');
   const sans = (cle) => { const b = COMPLET(); delete b[cle]; return b; };
   for (const cle of ['source_id', 'tenant_id', 'scope_id', 'file_type', 'active',
                      'callback_urls', 'mcp_api_url', 'embedding_provider',
-                     'embedding_model', 'embedding_dims', 'embedding_api_key']) {
+                     'embedding_model', 'embedding_dims']) {
     const vi = await valider(sans(cle));
     ok(`sans ${cle} : toujours REFUSÉ`, vi.valid === false,
+       `errors = ${JSON.stringify(vi.errors)}`);
+  }
+  // ⚠️ `embedding_api_key` A QUITTÉ CETTE LISTE, et son absence est désormais
+  // ACCEPTÉE — étape 1 de azy.daily#764, exactement le mouvement que ce fichier
+  // a documenté pour `service_token` : la clé système n'a plus à transiter par le
+  // contexte, donc n8n ne peut plus la réclamer. Le retrait devait précéder
+  // l'étape 3 (chat.api cesse de l'envoyer), sous peine de 400 généralisé.
+  //
+  // On ne se contente pas de l'ôter de la boucle : on VÉRIFIE l'acceptation.
+  // Une exigence silencieusement retirée d'une liste ne se distingue pas d'un
+  // oubli ; une acceptation mesurée, si.
+  {
+    const vi = await valider(sans('embedding_api_key'));
+    ok('⚠️ sans embedding_api_key : désormais ACCEPTÉ', vi.valid === true,
        `errors = ${JSON.stringify(vi.errors)}`);
   }
   // `mcp_api_url` reste exigé sans défaut d'environnement : plusieurs serveurs

@@ -129,7 +129,18 @@ console.log('\n2. ⚠️ NON-RÉGRESSION — les DOUZE autres exigences refusent
     ['embedding_provider', /embedding_provider/],
     ['embedding_model', /embedding_model/],
     ['embedding_dims', /embedding_dims/],
-    ['embedding_api_key', /embedding_api_key/],
+    // ⚠️ `embedding_api_key` NE FIGURE PLUS ICI, pour la même raison et de la même
+    // façon que `service_token` ci-dessus : étape 1 de azy.daily#764. La clé
+    // système se recopiait dans la sortie de huit nœuds — 202 occurrences sur les
+    // 14 exécutions du 30/11, une seule empreinte — et les données d'exécution
+    // sont en clair. `Envoyer Chunks (MCP)` la lit désormais dans le corps du
+    // webhook par une expression, qui n'atterrit dans ces données que sur échec.
+    //
+    // ⚠️ L'EXIGENCE DEVAIT PARTIR AVANT que chat.api cesse d'envoyer la clé
+    // (étape 3) : laissée ici, elle aurait transformé la fuite en 400 sur TOUTE
+    // l'ingestion. Les trois champs au-dessus restent exigés — eux décident de
+    // l'espace vectoriel, et un document mal rangé est invisible au retrieval
+    // sans la moindre erreur. Voir test_rag_cle_embedding_ne_se_propage_plus.js.
   ];
   for (const [cle, motif] of CAS) {
     const vi = await valider(sans(cle));
@@ -204,8 +215,21 @@ console.log('\n6. ⚠️ LA CLÉ INUTILISÉE N’EST PLUS RECOPIÉE DANS LA SORT
   for (const c of ['mistral_api_key', 'assemblyai_api_key', 'b2_bucket_url'])
     ok(`${c} est toujours transmise (lue par Extract Content)`, c in avec,
        `clés = ${JSON.stringify(Object.keys(avec))}`);
-  ok('embedding est toujours transmis (lu par Préparer Tranches)',
-     !!(avec.embedding && avec.embedding.api_key));
+  // ⚠️ CE CONTRÔLE A ÉTÉ RETOURNÉ (azy.daily#764, étape 1). Il exigeait
+  // `embedding.api_key` dans la sortie, au motif que `Préparer Tranches` le lit.
+  // C'était vrai, et c'était justement le vecteur de propagation : la clé partait
+  // dans le contexte que tous les nœuds en aval réémettent. `Préparer Tranches`
+  // ne la met plus dans la charge ; `Envoyer Chunks (MCP)` l'injecte au dernier
+  // moment depuis le corps du webhook.
+  //
+  // L'invariant utile n'est donc plus « la clé est transmise » mais « l'embedder
+  // est transmis SANS la clé » — les trois champs qui décident de l'espace
+  // vectoriel d'un côté, le secret de l'autre.
+  ok('l’embedder est toujours transmis (lu par Préparer Tranches)',
+     !!(avec.embedding && avec.embedding.provider && avec.embedding.model
+        && avec.embedding.dims), `embedding = ${JSON.stringify(avec.embedding)}`);
+  ok('⚠️ mais SANS la clé — elle ne doit plus voyager dans le contexte',
+     !(avec.embedding || {}).api_key, `embedding = ${JSON.stringify(avec.embedding)}`);
 }
 
 console.log('\n7. AUCUN AUTRE NŒUD NE LIT openai_api_key — la preuve, pas l’hypothèse');

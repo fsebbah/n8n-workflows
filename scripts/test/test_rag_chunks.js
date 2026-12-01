@@ -85,8 +85,17 @@ console.log('\n1. contrat d’entrée — ce qui manque est nommé');
   const ok = valider(PAYLOAD);
   controle('payload complet accepté', ok.valid, true);
   controle('barre oblique finale retirée de l’URL MCP', ok.mcp_api_url, 'https://mcp.test');
-  controle('embedder porté', ok.embedding,
-    { provider: 'mistral', model: 'mistral-embed', dims: 1024, api_key: 'sk-mistral' });
+  // ⚠️ `api_key` A QUITTÉ L'EMBEDDER PORTÉ (azy.daily#764, étape 1), et c'est
+  // l'application au secret d'embedding du raisonnement que ce fichier tient déjà
+  // ci-dessous pour `openai_api_key` : une copie d'un champ de forme
+  // « credential » dans les données d'exécution ne sert personne. Ici elle servait
+  // à quelqu'un — `Préparer Tranches` la lisait — mais elle se dupliquait dans
+  // huit nœuds au passage. Mesuré le 30/11 : 202 occurrences sur 14 exécutions,
+  // une seule empreinte, donc la clé de la plateforme. `Envoyer Chunks (MCP)` la
+  // lit maintenant dans le corps du webhook, par une expression qui n'atterrit
+  // dans les données d'exécution que si le nœud échoue.
+  controle('embedder porté, SANS la clé', ok.embedding,
+    { provider: 'mistral', model: 'mistral-embed', dims: 1024 });
   // ⚠️ CE CONTRÔLE ÉTAIT INVERSÉ, et il affirmait quelque chose de faux.
   // Il vérifiait que `openai_api_key` est « conservé pour l'extraction ». Mesuré :
   // `Extract Content` ne contient AUCUNE occurrence d'« openai », et aucun nœud du
@@ -120,13 +129,19 @@ console.log('\n1. contrat d’entrée — ce qui manque est nommé');
     ['embedding_provider', /embedding_provider/],
     ['embedding_model', /embedding_model/],
     ['embedding_dims', /embedding_dims/],
-    ['embedding_api_key', /embedding_api_key/],
+    // ⚠️ `embedding_api_key` RETIRÉ DE CETTE LISTE — azy.daily#764 étape 1, même
+    // mouvement que `service_token` juste au-dessus. Son absence est maintenant
+    // légitime, et c'est vérifié explicitement après la boucle.
   ]) {
     const p = Object.assign({}, PAYLOAD); delete p[champ];
     const r = valider(p);
     controle(`${champ} absent → refus nommé`,
       r.valid === false && (r.errors || []).some(e => motif.test(e)), true);
   }
+  // On mesure l'acceptation au lieu de se contenter d'avoir ôté une ligne : un
+  // champ retiré d'une liste d'exigences ne se distingue pas d'un oubli.
+  const sansCle = Object.assign({}, PAYLOAD); delete sansCle.embedding_api_key;
+  controle('⚠️ embedding_api_key absent → ACCEPTÉ', valider(sansCle).valid, true);
 }
 
 console.log('\n2. découpage en tranches et purge en queue');
