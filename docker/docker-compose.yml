@@ -51,7 +51,14 @@ services:
       - "pi6.local:${API_LOCAL_IP:-127.0.0.1}"
 
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5678/healthz"]
+      # ⚠️ /healthz/readiness, PAS /healthz. `/healthz` est une sonde de VIVACITÉ
+      #    qui NE TOUCHE PAS LA BASE : pendant l'incident du 2026-12-02
+      #    (azy.daily#775), elle rendait 200 et `docker ps` affichait « healthy »
+      #    pendant 45 min, alors que les ~218 webhooks du parc rendaient tous
+      #    503 « Database is not ready! ». /healthz/readiness rendait 503.
+      #    `wget --spider` échoue bien sur un 503, donc le conteneur passe
+      #    enfin « unhealthy » quand la base est injoignable.
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5678/healthz/readiness"]
       interval: 300s
       timeout: 10s
       retries: 3
