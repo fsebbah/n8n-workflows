@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## Torah Vocalization Batch Dispatcher\n\n**Endpoint:** POST /webhook/torah-vocalize-batch\n\nVocalisation (nekudot) d'un LOT par l'API Message Batches d'Anthropic, pour les\npages de plus de 10 textes. Décision de Franck du 2026-11-24, après azy.daily#706.\n\n**Pourquoi un lot, et pourquoi ici**\n\nLe chemin synchrone (`Torah Vocalization Worker`) traite les items UN PAR UN dans\nune boucle `Loop Items` : sur la page mesurée, 71 commentaires = 71 appels HTTP\nsuccessifs, ~1 040 s d'exécution. Le lot les soumet en UNE requête, sans timeout,\nà 50 % du prix.\n\n**⚠️ ANTHROPIC SEULEMENT, et ce n'est pas un choix de confort.**\nLes Message Batches sont une API propre à Anthropic : `POST /v1/messages/batches`\naccepte le lot en JSON pur. Chez OpenAI, le Batch API exige d'abord de TÉLÉVERSER\nun fichier JSONL par l'API Files (`purpose=batch`), puis de passer son\n`input_file_id` — donc un envoi multipart, impossible depuis un Code node n8n\n(les Buffer y sont altérés, mesuré). Même règle que le lot de traduction, qui\nbascule sur `>= 10 && provider === 'anthropic'`.\n\n**⚠️ CONSÉQUENCE SUR LE RENDU.** Le lot vocalise donc avec un modèle Claude, là où\nle défaut synchrone est `gpt-4o`. `vocalized_by` vaudra `llm:claude-…` pour les\npages passées en lot : la provenance reste traçable, mais DEUX modèles coexistent\ndans le corpus. L'invite est reprise mot pour mot du chemin synchrone pour limiter\nl'écart ; la pose des voyelles reste à relire à l'œil.\n\n**Requête**\n```json\n{\n  \"items\": [{ \"text\": \"...\", \"commentary_id\": 123 }],\n  \"api_key\": \"sk-ant-...\",\n  \"model\": \"claude-haiku-4-5-20251001\",\n  \"project_id\": \"...\",\n  \"job_id\": \"...\",\n  \"context\": { \"traite\": \"Pesachim\", \"page\": \"22a\" }\n}\n```\nChaque item porte `commentary_id`, `source_text_id` OU `segment_id` — c'est par lui\nque le callback retrouve quoi sauvegarder.\n\n**Réponse (200)** `{ success, job_id, batch: true, count, batch_id, correlation_id }`\n\n**Suite de la chaîne**\n`Submit` → `/webhook/claude-call-with-skills` (soumet et enregistre le lot en\nattente) → `Claude - Batch Poller` (toutes les 30 s) → rappel sur\n`/webhook/torah-vocalization-callback`, qui sauvegarde et clôt le job.\n\n⚠️ Le lot d'Anthropic a une fenêtre de 24 h. Le job reste `processing` jusqu'au\nrappel : l'appelant doit sonder `/api/v2/jobs/{job_id}`. L'événement Redis\n`vocalization_complete` n'a AUCUN consommateur à ce jour (plugin dispatch-only\ndepuis #514) — ne pas compter sur lui pour être prévenu.",
+        "content": "## Torah Vocalization Batch Dispatcher\n\n**Endpoint:** POST /webhook/torah-vocalize-batch\n\nVocalisation (nekudot) d'un LOT par l'API Message Batches d'Anthropic, pour les\npages de plus de 10 textes. Décision de Franck du 2026-11-24, après azy.daily#706.\n\n**Pourquoi un lot, et pourquoi ici**\n\nLe chemin synchrone (`Torah Vocalization Worker`) traite les items UN PAR UN dans\nune boucle `Loop Items` : sur la page mesurée, 71 commentaires = 71 appels HTTP\nsuccessifs, ~1 040 s d'exécution. Le lot les soumet en UNE requête, sans timeout,\nà 50 % du prix.\n\n**⚠️ ANTHROPIC SEULEMENT, et ce n'est pas un choix de confort.**\nLes Message Batches sont une API propre à Anthropic : `POST /v1/messages/batches`\naccepte le lot en JSON pur. Chez OpenAI, le Batch API exige d'abord de TÉLÉVERSER\nun fichier JSONL par l'API Files (`purpose=batch`), puis de passer son\n`input_file_id` — donc un envoi multipart, impossible depuis un Code node n8n\n(les Buffer y sont altérés, mesuré). Même règle que le lot de traduction, qui\nbascule sur `>= 10 && provider === 'anthropic'`.\n\n**⚠️ CONSÉQUENCE SUR LE RENDU.** Le lot vocalise donc avec un modèle Claude, là où\nle défaut synchrone est `gpt-4o`. `vocalized_by` vaudra `llm:claude-…` pour les\npages passées en lot : la provenance reste traçable, mais DEUX modèles coexistent\ndans le corpus. L'invite est reprise mot pour mot du chemin synchrone pour limiter\nl'écart ; la pose des voyelles reste à relire à l'œil.\n\n**Requête**\n```json\n{\n  \"items\": [{ \"text\": \"...\", \"commentary_id\": 123 }],\n  \"api_key\": \"sk-ant-...\",\n  \"model\": \"claude-haiku-4-5-20251001\",\n  \"project_id\": \"...\",\n  \"job_id\": \"...\",\n  \"context\": { \"traite\": \"Pesachim\", \"page\": \"22a\" }\n}\n```\nChaque item porte `commentary_id`, `source_text_id` OU `segment_id` — c'est par lui\nque le callback retrouve quoi sauvegarder.\n\n**Réponse (200)** `{ success, job_id, batch: true, count, batch_id, correlation_id }`\n\n**Suite de la chaîne**\n`Submit` → `/webhook/claude-call-with-skills` (soumet et enregistre le lot en\nattente) → `Claude - Batch Poller` (toutes les 30 s) → rappel sur\n`/webhook/torah-vocalization-callback`, qui sauvegarde et clôt le job.\n\n⚠️ Le lot d'Anthropic a une fenêtre de 24 h. Le job reste `processing` jusqu'au\nrappel : l'appelant doit sonder `/api/v2/jobs/{job_id}`. L'événement Redis\n`vocalization_complete` n'a AUCUN consommateur à ce jour (plugin dispatch-only\ndepuis #514) — ne pas compter sur lui pour être prévenu.\n\n### Plafond par item — 8 000 caractères (azy.daily#780)\n`MAX_CAR_PAR_ITEM` refuse un item trop long parce que le lot ne sait pas découper :\nau-delà, le budget de jetons dépasserait 16 000 et la réponse serait **tronquée sans\nerreur**.\n\n⚠️ **Ce refus est la CEINTURE, pour les appels DIRECTS à ce webhook.** Depuis le\n2026-12-04, la façade `/webhook/torah-vocalization` **trie** en amont : elle n'envoie\nici que les items sous le plafond et route les autres vers le chemin synchrone. La\nmême valeur est donc écrite dans `Décider du Chemin` de la façade, et\n`scripts/test/test_780_tri_items_longs.js` vérifie que les deux sont égales — si\nelles divergent, le tri laisse passer ce que ce nœud refuse.\n\n⚠️ Un refus de validation **marque désormais `failed`** le job qui nous a été confié.\nAvant, la façade créait le job, ce nœud refusait le lot, et le job restait `pending` pour\ntoujours — mesuré 3 fois le 02/12 sur le pilote Berakhot (page Berakhot 8b, 121 items).\n\n⚠️⚠️ **Et c'est pour ça qu'il y a DEUX PATCH** (`Ouvrir Job (refus)` puis\n`Marquer Job Refusé`). `torah.api` refuse la transition directe `pending → failed` avec un\n400 `INVALID_STATE_TRANSITION` (RFC-017) : les transitions autorisées sont\n`pending → {processing, cancelled}` et `processing → {completed, cancelled, failed}`.\nMarquer `cancelled` directement serait plus court mais **faux** — personne n'a annulé, c'est\nl'entrée qui a été refusée. On ouvre donc le job, puis on le clôt en `failed`. Si torah.api\nouvre un jour `pending → failed`, le premier PATCH se retire en une ligne.\n",
         "height": 900,
         "width": 560
       },
@@ -141,7 +141,7 @@
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify($json) }}",
+        "responseBody": "={{ JSON.stringify($('Build Validation Error').first().json) }}",
         "options": {
           "responseCode": 400,
           "responseHeaders": {
@@ -159,7 +159,7 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        1376,
+        1900,
         432
       ]
     },
@@ -360,6 +360,107 @@
         1152,
         408
       ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "check-job-confie",
+              "leftValue": "={{ !!$('Validate Input').first().json.job_id }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "job-confie",
+      "name": "Job confié ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1310,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.TORAH_API_URL }}/api/v2/jobs/{{ $('Validate Input').first().json.job_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Project-ID",
+              "value": "={{ $('Validate Input').first().json.project_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'failed', error: { code: 'BATCH_INPUT_REJECTED', message: 'Lot refuse a la validation — aucune requete soumise, aucun cout engage. ' + String($('Build Validation Error').first().json?.error?.message || '').slice(0, 200) } }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "batch-job-refuse",
+      "name": "Marquer Job Refusé",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1700,
+        540
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.TORAH_API_URL }}/api/v2/jobs/{{ $('Validate Input').first().json.job_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Project-ID",
+              "value": "={{ $('Validate Input').first().json.project_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'processing' }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "batch-job-refuse-processing",
+      "name": "Ouvrir Job (refus)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        432
+      ],
+      "onError": "continueRegularOutput"
     }
   ],
   "connections": {
@@ -465,7 +566,7 @@
       "main": [
         [
           {
-            "node": "Respond Validation Error",
+            "node": "Job confié ?",
             "type": "main",
             "index": 0
           }
@@ -539,6 +640,46 @@
         [
           {
             "node": "Build Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job confié ?": {
+      "main": [
+        [
+          {
+            "node": "Ouvrir Job (refus)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marquer Job Refusé": {
+      "main": [
+        [
+          {
+            "node": "Respond Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ouvrir Job (refus)": {
+      "main": [
+        [
+          {
+            "node": "Marquer Job Refusé",
             "type": "main",
             "index": 0
           }
