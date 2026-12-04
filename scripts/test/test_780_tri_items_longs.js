@@ -273,9 +273,26 @@ const executer = (wf, nom, entree, contexte, env) => {
   const cx = DISPATCH.connections;
   const sortie = (n, i) => (g(g(cx[n]).main)[i] || []).map((x) => x.node);
   egal('le refus passe par la question du job', sortie('Build Validation Error', 0), ['Job confié ?']);
-  egal('job confié → on le marque', sortie('Job confié ?', 0), ['Marquer Job Refusé']);
+  // ⚠️ DEUX PATCH, et ce n'est pas un oubli de factorisation : torah.api REFUSE la
+  // transition directe `pending → failed` avec un 400 INVALID_STATE_TRANSITION
+  // (RFC-017). Les transitions ouvertes sont `pending → {processing, cancelled}` et
+  // `processing → {completed, cancelled, failed}`. Sans le premier PATCH, le job
+  // resterait `pending` — exactement le défaut qu'on corrige, en croyant l'avoir
+  // corrigé. Signalé par l'équipe api le 2026-12-04.
+  egal('job confié → on l\'ouvre d\'abord', sortie('Job confié ?', 0), ['Ouvrir Job (refus)']);
   egal('pas de job → on répond directement', sortie('Job confié ?', 1), ['Respond Validation Error']);
+  egal('⚠️ puis on le clôt en failed', sortie('Ouvrir Job (refus)', 0), ['Marquer Job Refusé']);
   egal('et après l\'avoir marqué, on répond', sortie('Marquer Job Refusé', 0), ['Respond Validation Error']);
+
+  const oj = g(noeud(DISPATCH, 'Ouvrir Job (refus)')).parameters || {};
+  ok('l\'ouverture est bien un passage en processing', /status: 'processing'/.test(oj.jsonBody || ''),
+     String(oj.jsonBody).slice(0, 160));
+  ok('⚠️ et on ne passe PAS par cancelled — personne n\'a annulé, l\'entrée a été refusée',
+     !/cancelled/.test(oj.jsonBody || '') && !/cancelled/.test(String(g(noeud(DISPATCH, 'Marquer Job Refusé')).parameters.jsonBody || '')));
+  ok('une panne de l\'ouverture ne retient pas la suite',
+     g(noeud(DISPATCH, 'Ouvrir Job (refus)')).onError === 'continueRegularOutput');
+  ok('elle vise le même job que la clôture',
+     /\$\('Validate Input'\)\.first\(\)\.json\.job_id/.test(oj.url || ''), String(oj.url));
 
   const mj = g(noeud(DISPATCH, 'Marquer Job Refusé')).parameters || {};
   egal('le job est marqué failed', /status: 'failed'/.test(mj.jsonBody || ''), true);
