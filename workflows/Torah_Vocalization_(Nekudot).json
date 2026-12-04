@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## Torah Vocalization (Nekudot) — DISPATCHER\n\nVocalisation des commentaires (nekudot) via LLM, en **mode job** (miroir de\ntorah-translate). azy.daily#150.\n\n**POST** `/webhook/torah-vocalization` → répond **immédiatement** un `job_id`.\n\n### Flux\n1. Valide l'entrée (items, context, projectId).\n2. Crée un job : POST /api/v2/jobs {job_type: torah_vocalization}.\n3. Lance le WORKER en async (Torah Vocalization Worker).\n4. Répond 200 { job_id, status: pending, total }.\n\nLe plugin sonde ensuite GET /api/v2/jobs/{job_id} (comme pour la traduction).\nLe traitement (cache → LLM → save) vit dans le worker. Plus de HTTP 207 :\nles erreurs par item sont dans job.output.summary.errors.\n\n### Entrée\n```json\n{ \"items\": [{ \"commentary_id\", \"source_text_id\", \"text\" }],\n  \"context\": { \"project_id\", \"traite\", \"page\", \"corpus\" },\n  \"openai_api_key\": \"…\",\n  \"provider\": \"openai\",\n  \"model\": \"gpt-4o\" }\n```\n\n### Fournisseur et modèle (azy.daily#642)\n`provider` accepte **openai** (défaut) · **anthropic** · **google**.\n`model` est relayé verbatim, défaut `gpt-4o`.\n\n⚠️ Gemini se nomme **google**, pas `gemini`.\n⚠️ L'invite est calibrée sur gpt-4o — c'est sur la pose des voyelles qu'un\nchangement de modèle se voit le plus vite. Les défauts rendent le comportement\nd'avant, à la nekuda près.\n\nLa clé suit la cascade BYOT habituelle, sans aucun repli d'environnement :\nclé explicite → `openai_api_key` si provider vaut openai →\n`plugin_context.api_keys.<provider>`.\n\n**Category:** torah\n",
+        "content": "## Torah Vocalization (Nekudot) — DISPATCHER\n\nVocalisation des commentaires (nekudot) via LLM, en **mode job** (miroir de\ntorah-translate). azy.daily#150.\n\n**POST** `/webhook/torah-vocalization` → répond **immédiatement** un `job_id`.\n\n### Flux\n1. Valide l'entrée (items, context, projectId).\n2. Crée un job : POST /api/v2/jobs {job_type: torah_vocalization}.\n3. Lance le WORKER en async (Torah Vocalization Worker).\n4. Répond 200 { job_id, status: pending, total }.\n\nLe plugin sonde ensuite GET /api/v2/jobs/{job_id} (comme pour la traduction).\nLe traitement (cache → LLM → save) vit dans le worker. Plus de HTTP 207 :\nles erreurs par item sont dans job.output.summary.errors.\n\n### Entrée\n```json\n{ \"items\": [{ \"commentary_id\", \"source_text_id\", \"text\" }],\n  \"context\": { \"project_id\", \"traite\", \"page\", \"corpus\" },\n  \"openai_api_key\": \"…\",\n  \"provider\": \"openai\",\n  \"model\": \"gpt-4o\" }\n```\n\n### Fournisseur et modèle (azy.daily#642)\n`provider` accepte **openai** (défaut) · **anthropic** · **google**.\n`model` est relayé verbatim, défaut `gpt-4o`.\n\n⚠️ Gemini se nomme **google**, pas `gemini`.\n⚠️ L'invite est calibrée sur gpt-4o — c'est sur la pose des voyelles qu'un\nchangement de modèle se voit le plus vite. Les défauts rendent le comportement\nd'avant, à la nekuda près.\n\nLa clé suit la cascade BYOT habituelle, sans aucun repli d'environnement :\nclé explicite → `openai_api_key` si provider vaut openai →\n`plugin_context.api_keys.<provider>`.\n\n### Tri des items trop longs (azy.daily#780)\nUn item de plus de **8 000 caractères** ne peut pas partir en lot : le budget de\njetons dépasserait 16 000 et la réponse serait **tronquée sans erreur**. La façade\n**trie** donc au lieu de laisser le dispatcher refuser le lot entier :\n\n- items ≤ 8 000 car. → **lot** Anthropic (si ≥ 10 et provider anthropic) ;\n- items > 8 000 car. → **chemin synchrone**, qui découpe en tranches de 2 500, avec\n  son **propre** `job_id` (le rappel du lot écrit `completed` sur le job qu'on lui\n  confie — partager le job déclarerait la page finie trop tôt).\n\nLa réponse 200 porte désormais `chemin` (`batch` · `batch+sync` · `sync`),\n`total_lot` et `total_synchrone`, en plus de `total`. Clés **ajoutées**, aucune\nretirée.\n\n**Category:** torah\n",
         "height": 520,
         "width": 460
       },
@@ -162,7 +162,7 @@
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ success: true, job_id: $('Create Job').first().json.job_id, status: 'pending', total: $('Validate Input').first().json.itemCount }) }}",
+        "responseBody": "={{ JSON.stringify({ success: true, job_id: $('Create Job').first().json.job_id, status: 'pending', total: $('Validate Input').first().json.itemCount, chemin: $('Décider du Chemin').first().json.chemin, total_lot: $('Décider du Chemin').first().json.total_lot, total_synchrone: $('Décider du Chemin').first().json.total_synchrone }) }}",
         "options": {
           "responseCode": 200,
           "responseHeaders": {
@@ -249,7 +249,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// ============================================================\n// DÉCIDER DU CHEMIN — synchrone ou lot\n// ============================================================\n// Décision de Franck du 2026-11-24 : au-delà de 10 textes, la vocalisation passe\n// par un LOT. Le chemin synchrone traite les items un par un (`Loop Items` dans\n// le worker) : sur la page mesurée, 71 commentaires = 71 appels successifs,\n// ~1 040 s. Le lot les soumet en UNE requête, sans timeout, à 50 % du prix.\n//\n// ⚠️⚠️ LE SEUIL ET SA CONDITION SONT ÉCRITS ICI, ET NULLE PART AILLEURS.\n// C'est la leçon de `Torah Router` : son commentaire annonçait « > 50 » quand le\n// code disait « >= 10 », faux sur la valeur ET sur l'opérateur, et c'est de là que\n// l'équipe plugin tirait un « ≤ 50 » erroné. Deux équipes y ont perdu du temps.\n// Toute modification du seuil se fait sur cette ligne, avec ce commentaire.\nconst SEUIL_LOT = 10;   // >= 10 items, comme le lot de TRADUCTION (azy.daily#481)\n\nconst valide = $('Validate Input').first().json;\nconst recu = $input.first().json || {};\nconst jobId = recu.job_id || recu.id || null;\nconst nb = valide.itemCount || 0;\n\n// ⚠️ ANTHROPIC SEULEMENT, et ce n'est pas une préférence. Les Message Batches sont\n// une API propre à Anthropic (`POST /v1/messages/batches`, JSON pur). Chez OpenAI,\n// le Batch API exige d'abord de TÉLÉVERSER un fichier JSONL par l'API Files, donc\n// un envoi multipart — impossible depuis un Code node n8n, où les Buffer sont\n// altérés (mesuré). Même règle que le lot de traduction.\nconst chezAnthropic = String(valide.provider || '').toLowerCase() === 'anthropic';\n\n// ⚠️ `project_id` est OBLIGATOIRE côté dispatcher de lot. S'il manque, le lot\n// serait refusé et le job resterait `pending` pour toujours : on retombe sur le\n// chemin synchrone, qui n'en a pas besoin. Un repli silencieux vaut mieux qu'un\n// job mort, mais le motif est nommé pour qu'il soit lisible dans l'exécution.\nconst aProjet = !!valide.projectId;\n\nconst lotPossible = nb >= SEUIL_LOT && chezAnthropic && aProjet;\nconst motif = lotPossible ? 'lot'\n  : nb < SEUIL_LOT ? 'sous le seuil (' + nb + ' < ' + SEUIL_LOT + ')'\n  : !chezAnthropic ? 'fournisseur ' + String(valide.provider || 'inconnu')\n                   + ' — le lot n\\'existe que chez anthropic'\n  : 'project_id absent — le dispatcher de lot l\\'exige';\n\nreturn [{ json: {\n  job_id: jobId,\n  lot_possible: lotPossible,\n  chemin: lotPossible ? 'batch' : 'sync',\n  motif: motif,\n  total: nb,\n  seuil: SEUIL_LOT\n} }];"
+        "jsCode": "// ============================================================\n// DÉCIDER DU CHEMIN — lot, synchrone, ou LES DEUX\n// ============================================================\n// Décision de Franck du 2026-11-24 : au-delà de 10 textes, la vocalisation passe\n// par un LOT. Le chemin synchrone traite les items un par un (`Loop Items` dans\n// le worker) : sur la page mesurée, 71 commentaires = 71 appels successifs,\n// ~1 040 s. Le lot les soumet en UNE requête, sans timeout, à 50 % du prix.\n//\n// ⚠️⚠️ LE SEUIL ET SA CONDITION SONT ÉCRITS ICI, ET NULLE PART AILLEURS.\n// C'est la leçon de `Torah Router` : son commentaire annonçait « > 50 » quand le\n// code disait « >= 10 », faux sur la valeur ET sur l'opérateur, et c'est de là que\n// l'équipe plugin tirait un « ≤ 50 » erroné. Deux équipes y ont perdu du temps.\n// Toute modification du seuil se fait sur cette ligne, avec ce commentaire.\nconst SEUIL_LOT = 10;   // >= 10 items, comme le lot de TRADUCTION (azy.daily#481)\n\n// ⚠️⚠️ PLAFOND PAR ITEM — azy.daily#780, décision de Franck du 2026-12-04.\n// La vocalisation réécrit le texte ENTIER (chaque nekuda est un codepoint), d'où\n// ~2 jetons par caractère : au-delà de 8 000 caractères le budget dépasserait le\n// plafond de 16 000 et la réponse serait TRONQUÉE, c'est-à-dire des nekudot\n// manquantes en fin de texte SANS erreur. Le lot ne sait pas découper ; le chemin\n// synchrone, lui, découpe (`Découper Texte`, tranches de 2 500).\n//\n// Jusqu'au 2026-12-04 le dispatcher de lot REFUSAIT tout le lot dès qu'un item\n// dépassait le plafond : mesuré le 02/12 sur le pilote Berakhot, 2 items sur 119\n// ont fait tomber les 119, trois fois de suite, en réponse 400 que personne ne lit\n// (le plugin est dispatch-only depuis azy.daily#514) — 117 vocalisations perdues\n// en silence par refus, et n8n enregistrait l'exécution en `success`.\n// On TRIE désormais : les items sous le plafond au lot, les autres au synchrone.\n//\n// ⚠️ CETTE VALEUR EXISTE EN DEUX ENDROITS, et c'est volontaire : ici pour TRIER,\n// et dans `Validate Input` du dispatcher de lot (`MAX_CAR_PAR_ITEM`) pour REFUSER\n// un appel DIRECT à /webhook/torah-vocalize-batch. Si les deux divergent, le tri\n// laisse passer ce que le dispatcher refuse et on retombe exactement sur le défaut\n// de #780. L'égalité des deux est vérifiée par\n// `scripts/test/test_780_tri_items_longs.js` — ne jamais changer l'une sans l'autre.\nconst PLAFOND_CAR_PAR_ITEM = 8000;\n\nconst valide = $('Validate Input').first().json;\nconst recu = $input.first().json || {};\nconst jobId = recu.job_id || recu.id || null;\nconst nb = valide.itemCount || 0;\n\nconst tous = Array.isArray(valide.items) ? valide.items : [];\nconst longueurDe = (it) => String((it && it.text) || '').length;\nconst itemsCourts = tous.filter((it) => longueurDe(it) <= PLAFOND_CAR_PAR_ITEM);\nconst itemsLongs  = tous.filter((it) => longueurDe(it) >  PLAFOND_CAR_PAR_ITEM);\n\n// ⚠️ ANTHROPIC SEULEMENT, et ce n'est pas une préférence. Les Message Batches sont\n// une API propre à Anthropic (`POST /v1/messages/batches`, JSON pur). Chez OpenAI,\n// le Batch API exige d'abord de TÉLÉVERSER un fichier JSONL par l'API Files, donc\n// un envoi multipart — impossible depuis un Code node n8n, où les Buffer sont\n// altérés (mesuré). Même règle que le lot de traduction.\nconst chezAnthropic = String(valide.provider || '').toLowerCase() === 'anthropic';\n\n// ⚠️ `project_id` est OBLIGATOIRE côté dispatcher de lot. S'il manque, le lot\n// serait refusé et le job resterait `pending` pour toujours : on retombe sur le\n// chemin synchrone, qui n'en a pas besoin. Un repli silencieux vaut mieux qu'un\n// job mort, mais le motif est nommé pour qu'il soit lisible dans l'exécution.\nconst aProjet = !!valide.projectId;\n\n// ⚠️ Le seuil se mesure sur les items QUI PARTIRONT au lot, pas sur le total : une\n// page de 12 items dont 5 trop longs n'en enverrait que 7 au lot. Sous le seuil, on\n// ne fend plus rien en deux — tout part au synchrone, qui sait tout traiter.\nconst lotPossible = itemsCourts.length >= SEUIL_LOT && chezAnthropic && aProjet;\nconst motif = lotPossible ? 'lot'\n  : itemsCourts.length < SEUIL_LOT ? 'sous le seuil (' + itemsCourts.length + ' item(s) sous le plafond sur '\n      + nb + ', < ' + SEUIL_LOT + ')'\n  : !chezAnthropic ? 'fournisseur ' + String(valide.provider || 'inconnu')\n                   + ' — le lot n\\'existe que chez anthropic'\n  : 'project_id absent — le dispatcher de lot l\\'exige';\n\n// Vrai UNIQUEMENT quand le lot part : alors les items trop longs ont besoin d'un\n// second passage par le chemin synchrone, avec LEUR PROPRE job. Deux jobs plutôt\n// qu'un seul, parce que le rappel du lot écrit `status: completed` sur le job qu'on\n// lui confie : partager le job ferait déclarer la page terminée alors que le\n// synchrone tournerait encore.\nconst relanceSynchrone = lotPossible && itemsLongs.length > 0;\n\nreturn [{ json: {\n  job_id: jobId,\n  lot_possible: lotPossible,\n  chemin: lotPossible ? (relanceSynchrone ? 'batch+sync' : 'batch') : 'sync',\n  motif: motif,\n  total: nb,\n  seuil: SEUIL_LOT,\n  plafond_car_par_item: PLAFOND_CAR_PAR_ITEM,\n  total_lot: lotPossible ? itemsCourts.length : 0,\n  total_synchrone: lotPossible ? itemsLongs.length : nb,\n  relance_synchrone: relanceSynchrone,\n  items_courts: itemsCourts,\n  items_longs: itemsLongs\n} }];\n"
       },
       "id": "decider-chemin",
       "name": "Décider du Chemin",
@@ -299,7 +299,7 @@
         "url": "={{ $env.N8N_WEBHOOK_URL || 'http://localhost:5678' }}/webhook/torah-vocalize-batch",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, project_id: $('Validate Input').first().json.projectId, items: $('Validate Input').first().json.items, context: $('Validate Input').first().json.context, provider: $('Validate Input').first().json.provider, model: $('Validate Input').first().json.model, api_key: $('Validate Input').first().json.providerCle, correlation_id: $('Validate Input').first().json.correlationId }) }}",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, project_id: $('Validate Input').first().json.projectId, items: $json.items_courts, context: $('Validate Input').first().json.context, provider: $('Validate Input').first().json.provider, model: $('Validate Input').first().json.model, api_key: $('Validate Input').first().json.providerCle, correlation_id: $('Validate Input').first().json.correlationId }) }}",
         "options": {
           "timeout": 5000
         }
@@ -310,6 +310,106 @@
       "typeVersion": 4.2,
       "position": [
         1260,
+        40
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "check-relance-sync",
+              "leftValue": "={{ $('Décider du Chemin').first().json.relance_synchrone }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "des-items-longs",
+      "name": "Des items longs ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TORAH_API_URL }}/api/v2/jobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Project-ID",
+              "value": "={{ $('Validate Input').first().json.projectId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_type: 'torah_vocalization', input: { traite: $('Validate Input').first().json.normalizedTraite || $('Validate Input').first().json.context?.traite, page: $('Validate Input').first().json.context?.page, corpus: $('Validate Input').first().json.context?.corpus, items_count: $('Décider du Chemin').first().json.total_synchrone, mode: 'sync_items_longs', parent_job_id: $('Décider du Chemin').first().json.job_id, metadata: { requested_by: 'n8n_workflow', motif: 'items au-dela du plafond du lot' } } }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "create-job-longs",
+      "name": "Create Job (longs)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Le job_id du SECOND job, celui des items trop longs pour le lot.\n// Même raison d'être que `Résoudre Job` du dispatcher de lot : l'API rend tantôt\n// `job_id`, tantôt `id`, et `Launch Worker (longs)` ne peut pas tester les deux\n// dans une expression sans devenir illisible.\n//\n// ⚠️ On s'arrête ici si le job n'a pas été créé, et c'est VOULU. La réponse 200 est\n// déjà partie à l'appelant (`Respond Created` est en amont), donc lever ne lui coûte\n// rien — et une exécution en `error` est la seule trace mesurable que ces items\n// n'ont pas été traités. Les laisser filer sans job donnerait un PATCH sur\n// /api/v2/jobs/undefined et un `success` menteur, qui est exactement le défaut de\n// azy.daily#780 qu'on corrige ici.\nconst recu = $input.first().json || {};\nconst jobId = recu.job_id || recu.id || null;\nconst combien = $('Décider du Chemin').first().json.total_synchrone;\n\nif (!jobId) {\n  throw new Error('Second job non cree pour les ' + combien\n    + ' item(s) au-dela du plafond du lot — ces items ne seront PAS vocalises');\n}\n\nreturn [{ json: { job_id: jobId, total_synchrone: combien } }];\n"
+      },
+      "id": "resoudre-job-longs",
+      "name": "Résoudre Job Longs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_WEBHOOK_URL || 'http://localhost:5678' }}/webhook/torah-vocalization-worker",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, project_id: $('Validate Input').first().json.projectId, items: $('Décider du Chemin').first().json.items_longs, context: $('Validate Input').first().json.context, openai_api_key: $('Validate Input').first().json.openaiApiKey, provider: $('Validate Input').first().json.provider, model: $('Validate Input').first().json.model, provider_api_key: $('Validate Input').first().json.providerCle, correlation_id: $('Validate Input').first().json.correlationId }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "launch-worker-longs",
+      "name": "Launch Worker (longs)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2140,
         40
       ],
       "onError": "continueRegularOutput"
@@ -448,6 +548,51 @@
         [
           {
             "node": "Respond Created",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Created": {
+      "main": [
+        [
+          {
+            "node": "Des items longs ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Des items longs ?": {
+      "main": [
+        [
+          {
+            "node": "Create Job (longs)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Create Job (longs)": {
+      "main": [
+        [
+          {
+            "node": "Résoudre Job Longs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Résoudre Job Longs": {
+      "main": [
+        [
+          {
+            "node": "Launch Worker (longs)",
             "type": "main",
             "index": 0
           }

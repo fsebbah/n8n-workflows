@@ -67,7 +67,15 @@ const executer = (wf, nom, entree, contexte, env) => {
 {
   const decider = (valide) => executer(FACADE, 'Décider du Chemin',
     { job_id: 'job-1' }, { 'Validate Input': valide })[0].json;
-  const base = { itemCount: 11, provider: 'anthropic', projectId: 'proj-1' };
+  // ⚠️ Depuis azy.daily#780, la décision se prend sur les items TRIÉS PAR LONGUEUR,
+  // plus sur le seul `itemCount` : un item au-delà du plafond part au synchrone au
+  // lieu de faire refuser le lot entier. Le fixture doit donc porter les items.
+  const TEXTE_COURT = 'א'.repeat(100);
+  const faire = (n, extra) => Object.assign(
+    { itemCount: n, provider: 'anthropic', projectId: 'proj-1',
+      items: Array.from({ length: n }, (_, i) => ({ commentary_id: 'c' + i, text: TEXTE_COURT })) },
+    extra || {});
+  const base = faire(11);
 
   const d = decider(base);
   egal('11 items chez anthropic → lot', d.chemin, 'batch');
@@ -75,25 +83,26 @@ const executer = (wf, nom, entree, contexte, env) => {
   egal('le seuil est rendu, pas seulement appliqué', d.seuil, 10);
 
   egal('10 items → lot (aligné sur la traduction)',
-       decider(Object.assign({}, base, { itemCount: 10 })).chemin, 'batch');
+       decider(faire(10)).chemin, 'batch');
   egal('9 items → synchrone',
-       decider(Object.assign({}, base, { itemCount: 9 })).chemin, 'sync');
+       decider(faire(9)).chemin, 'sync');
   ok('et le motif nomme le seuil',
-     /9 < 10/.test(decider(Object.assign({}, base, { itemCount: 9 })).motif),
-     decider(Object.assign({}, base, { itemCount: 9 })).motif);
+     /9, < 10/.test(decider(faire(9)).motif),
+     decider(faire(9)).motif);
 
   // ⚠️ Le défaut du parc est openai : un gros lot openai NE DOIT PAS partir chez
   // Anthropic, faute de quoi la clé de l'appelant serait envoyée au mauvais
   // fournisseur et le lot refusé — après avoir quitté la maison.
-  const openai = decider(Object.assign({}, base, { provider: 'openai' }));
+  const openai = decider(faire(11, { provider: 'openai' }));
   egal('⚠️ 11 items chez openai → synchrone', openai.chemin, 'sync');
   ok('et le motif dit pourquoi', /anthropic/.test(openai.motif), openai.motif);
+  const sansProvider = faire(50); delete sansProvider.provider;
   egal('provider absent → synchrone',
-       decider({ itemCount: 50, projectId: 'p' }).chemin, 'sync');
+       decider(sansProvider).chemin, 'sync');
 
   // ⚠️ project_id manquant : le dispatcher de lot l'exige, donc un lot partirait
   // pour être refusé et le job resterait `pending` pour toujours.
-  const sansProjet = decider(Object.assign({}, base, { projectId: null }));
+  const sansProjet = decider(faire(11, { projectId: null }));
   egal('⚠️ sans project_id → repli synchrone', sansProjet.chemin, 'sync');
   ok('et le motif le nomme', /project_id/.test(sansProjet.motif), sansProjet.motif);
 }
