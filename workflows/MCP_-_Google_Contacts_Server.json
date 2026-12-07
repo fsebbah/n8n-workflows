@@ -479,9 +479,9 @@
       ],
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ success: true, data: $json, error: null }) }}",
+        "responseBody": "={{ JSON.stringify($json) }}",
         "options": {
-          "responseCode": 200
+          "responseCode": "={{ $json.error ? (Number($json._trace.http_status) || 502) : 200 }}"
         }
       },
       "typeVersion": 1.1
@@ -508,7 +508,8 @@
         "jobTitle": "={{ $json.body.job_title || '' }}",
         "notes": "={{ $json.body.notes || '' }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "contact-get-001",
@@ -525,7 +526,8 @@
         "resourceName": "={{ $json.body.resource_name }}",
         "personFields": "={{ $json.body.person_fields || 'names,emailAddresses,phoneNumbers,organizations,photos' }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "contact-getAll-001",
@@ -543,7 +545,8 @@
         "pageToken": "={{ $json.body.page_token || '' }}",
         "personFields": "={{ $json.body.person_fields || 'names,emailAddresses,phoneNumbers,organizations,photos' }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "contact-update-001",
@@ -568,7 +571,8 @@
         "jobTitle": "={{ $json.body.job_title || '' }}",
         "notes": "={{ $json.body.notes || '' }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "contact-delete-001",
@@ -584,7 +588,8 @@
         "operation": "delete",
         "resourceName": "={{ $json.body.resource_name }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "contact-search-001",
@@ -602,7 +607,8 @@
         "pageSize": "={{ $json.body.page_size || 30 }}",
         "personFields": "={{ $json.body.person_fields || 'names,emailAddresses,phoneNumbers,organizations,photos' }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "group-create-001",
@@ -618,7 +624,8 @@
         "operation": "create",
         "groupName": "={{ $json.body.group_name }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "group-get-001",
@@ -634,7 +641,8 @@
         "operation": "get",
         "groupResourceName": "={{ $json.body.group_resource_name }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "group-getAll-001",
@@ -650,7 +658,8 @@
         "operation": "getAll",
         "pageSize": "={{ $json.body.page_size || 100 }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "group-update-001",
@@ -667,7 +676,8 @@
         "groupResourceName": "={{ $json.body.group_resource_name }}",
         "groupName": "={{ $json.body.group_name }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "group-delete-001",
@@ -683,7 +693,8 @@
         "operation": "delete",
         "groupResourceName": "={{ $json.body.group_resource_name }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "group-addMembers-001",
@@ -700,7 +711,8 @@
         "groupResourceName": "={{ $json.body.group_resource_name }}",
         "memberResourceNames": "={{ Array.isArray($json.body.resource_names) ? $json.body.resource_names.join(',') : $json.body.resource_names }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "group-removeMembers-001",
@@ -717,11 +729,12 @@
         "groupResourceName": "={{ $json.body.group_resource_name }}",
         "memberResourceNames": "={{ Array.isArray($json.body.resource_names) ? $json.body.resource_names.join(',') : $json.body.resource_names }}"
       },
-      "typeVersion": 1
+      "typeVersion": 1,
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
-        "jsCode": "// ── azy.daily#791 — refus EXPLICITE d'une paire resource/operation non routée ─\n//\n// Avant : le `Switch` ne produisait AUCUNE sortie pour une paire inconnue\n// (`fallbackOutput: \"none\"` sur Contacts, aucune sortie de repli sur Drive). Le\n// workflow se terminait sans rien et n8n fermait la requête en HTTP 200 SANS\n// CORPS. Rien ne distinguait ce vide d'un résultat réellement vide — c'est la\n// « troisième cause du 200 vide » déjà corrigée sur Gmail, Agenda et Classroom\n// par azy.daily#645, et demandée ici par azy.mcp (#791, c.7489233750).\n//\n// Ce chemin n'est pas théorique : la route backend-to-backend de MCP\n// (`POST /api/tools/{tool_id}/execute`) relaie `operation` VERBATIM.\n//\n// ⚠️ On n'écho PAS le corps reçu : il contient le jeton OAuth. Seuls `resource`\n// et `operation` sont repris, et rien d'autre.\n//\n// ⚠️ `error_code` est publié DEUX FOIS, volontairement : MCP lit un `error_code`\n// À PLAT dans le corps (`_normalize_response`), et le poser aussi sous `error`\n// donne à l'appelant un code stable à tester. Même convention que #645.\nconst corps = ($input.first().json || {}).body || {};\nconst decrire = (v) => JSON.stringify(v === undefined ? null : v);\n\nreturn {\n  success: false,\n  data: null,\n  error_code: 'TOOL_ROUTE_UNKNOWN',\n  error: {\n    code: 'TOOL_ROUTE_UNKNOWN',\n    message: 'Paire non routée par ce serveur : resource=' + decrire(corps.resource) +\n             ', operation=' + decrire(corps.operation),\n    http_status: 400,\n  },\n  _trace: { http_status: 400, noeud: 'Route by Operation' },\n};\n"
+        "jsCode": "// ── azy.daily#791 — repli du `Switch` pour une paire non routée ──────────────\n//\n// Posé par #616 avec sa propre réponse 400. Il passe maintenant par\n// `Qualifier la réponse`, comme sur Gmail, Agenda et Classroom : une seule\n// enveloppe, un seul `respondToWebhook`, un seul endroit à relire.\n//\n// Ce chemin n'est pas théorique : la route backend-to-backend de MCP\n// (`POST /api/tools/{tool_id}/execute`) relaie `operation` VERBATIM.\n//\n// ⚠️ On n'écho PAS le corps reçu : il contient le jeton OAuth. Seuls `resource`\n// et `operation` sont repris, et rien d'autre.\nconst corps = ($input.first().json || {}).body || {};\nconst decrire = (v) => JSON.stringify(v === undefined ? null : v);\nreturn {\n  _route_inconnue: true,\n  _message: 'Paire non routée par ce serveur : resource=' + decrire(corps.resource) +\n            ', operation=' + decrire(corps.operation),\n};\n"
       },
       "id": "route-inconnue-791",
       "name": "Route inconnue",
@@ -734,19 +747,15 @@
     },
     {
       "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ JSON.stringify($json) }}",
-        "options": {
-          "responseCode": 400
-        }
+        "jsCode": "// ── azy.daily#791 — rendre l'échec LISIBLE, au lieu d'un 200 à corps vide ────\n//\n// Suite de #616, qui n'avait traité qu'UNE des trois causes du « 200 vide » (la\n// paire resource/operation non routée). Les deux autres étaient intactes ici :\n//\n//   · les nœuds *ToolDynamic levaient, le workflow mourait avant son\n//     `respondToWebhook`, et n8n fermait la requête en HTTP 200 SANS CORPS ;\n//   · l'enveloppe de succès posait `error: null`, or MCP discriminait sur la\n//     PRÉSENCE de la clé (`_normalize_response`) — tout succès était donc lu\n//     comme une erreur. MCP a corrigé sa lecture (azy.mcp#926) ; nous retirons\n//     quand même la clé, parce qu'une clé absente satisfait LES DEUX styles de\n//     détection (présence comme valeur) et qu'elle est la convention de #645.\n//\n// Les nœuds portent désormais `onError: continueRegularOutput`, donc leur erreur\n// ARRIVE ICI comme une donnée, avec une clé `error`, et ce nœud la qualifie.\n//\n// ⚠️ On n'écho JAMAIS `errorDetails` : le nœud Contacts y range l'objet d'erreur\n// Google entier, qui peut porter la requête — donc le jeton OAuth. Seul\n// `error` (le message) est repris.\n//\n// ⚠️ `JSON.stringify` LAISSE TOMBER les clés `undefined` : chaque clé est posée\n// explicitement, jamais laissée indéfinie.\n\nconst enveloppe = (code, message, statut, detail) => ({\n  success: false,\n  data: null,\n  // ⚠️ Le code est publié DEUX FOIS, volontairement : MCP lit un `error_code` À\n  // PLAT dans le corps, et le poser aussi sous `error` donne à l'appelant un\n  // code stable à tester. Les deux viennent de la MÊME variable.\n  error_code: code,\n  error: {\n    code: code,\n    message: String(message || 'Erreur inconnue'),\n    http_status: statut,\n  },\n  _trace: { http_status: statut, noeud: String(detail || '') },\n});\n\n// ⚠️ L'ordre compte : « Unknown … operation » et « Unknown resource » doivent\n// être reconnus AVANT les codes HTTP, car ils ne portent aucun statut — c'est un\n// défaut de CÂBLAGE chez nous, pas un refus de Google. Les confondre ferait\n// chercher la panne du mauvais côté.\nconst classer = (brut) => {\n  // ⚠️ azy.daily#791 — 422 et NON 501, et un motif plus large qu'il n'y paraît.\n  //\n  // Le relais MCP rejoue tout 5xx jusqu'à QUATRE fois (azy.mcp#782). Un 501\n  // produisait donc quatre appels identiques pour une erreur qui ne changera\n  // jamais. Le 4xx l'évite et ne coûte rien côté MCP, qui dérive de toute façon\n  // un code générique du statut : 401, 404 et 429 sont nommés, tout le reste\n  // devient WORKFLOW_ERROR. 400 reste la paire NON ROUTÉE ; 422 dit « routée,\n  // mais opération non implémentée par le nœud ».\n  //\n  // Le motif accepte jusqu'à trois mots entre « Unknown » et le substantif.\n  // Mesuré dans les cinq nœuds personnalisés, 21 formes de message existent, et\n  // l'ancien `Unknown\\s+\\w+\\s+operation` en ratait QUATRE :\n  //   « Unknown resource »                     (Classroom, Drive)\n  //   « Unknown contact group operation »      (Contacts)\n  //   « Unknown other contact operation »      (Contacts)\n  // Ratées, elles tombaient en GOOGLE_API_ERROR 502 — donc rejouées quatre fois\n  // ET attribuées à Google, alors que c'est un défaut de câblage chez nous.\n  if (/Unknown\\s+(?:\\w+\\s+){0,3}(?:operation|resource)\\b/i.test(brut)) {\n    return enveloppe('TOOL_OPERATION_UNKNOWN', brut, 422, 'nœud dynamique');\n  }\n  if (/Authorization failed/i.test(brut) || /\\b40[13]\\b/.test(brut)) {\n    return enveloppe('GOOGLE_AUTH_REJECTED',\n                     'Google a refusé le jeton fourni dans le corps de la requête',\n                     401, 'nœud dynamique');\n  }\n  if (/\\b404\\b/.test(brut) || /not found/i.test(brut)) {\n    return enveloppe('GOOGLE_NOT_FOUND', brut, 404, 'nœud dynamique');\n  }\n  if (/\\b429\\b/.test(brut) || /rate limit/i.test(brut) || /quota/i.test(brut)) {\n    return enveloppe('GOOGLE_RATE_LIMITED', brut, 429, 'nœud dynamique');\n  }\n  return enveloppe('GOOGLE_API_ERROR', brut, 502, 'nœud dynamique');\n};\n\nconst entree = $input.first().json || {};\n\nif (entree._route_inconnue === true) {\n  return enveloppe('TOOL_ROUTE_UNKNOWN',\n                   entree._message || 'Paire resource/operation non routée par ce serveur',\n                   400, 'Route by Operation');\n}\n\nconst brut = String(entree.error || '');\nif (brut) { return classer(brut); }\n\n// ⚠️ SUR SUCCÈS, NI `error` NI `error_code` NE SONT POSÉS — ET C'EST VOULU\n// (convention #645 : une clé absente satisfait la détection par présence comme\n// par valeur). `data` porte la réponse de Google telle quelle.\nreturn { success: true, data: entree, _trace: { http_status: 200, noeud: '' } };\n"
       },
-      "id": "respond-route-inconnue-791",
-      "name": "Répondre route inconnue",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
+      "id": "qualifier-reponse-791",
+      "name": "Qualifier la réponse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
-        900,
-        1080
+        760,
+        620
       ]
     }
   ],
@@ -868,7 +877,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -879,7 +888,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -890,7 +899,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -901,7 +910,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -912,7 +921,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -923,7 +932,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -934,7 +943,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -945,7 +954,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -956,7 +965,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -967,7 +976,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -978,7 +987,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -989,7 +998,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -1000,7 +1009,7 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Qualifier la réponse",
             "type": "main",
             "index": 0
           }
@@ -1011,7 +1020,18 @@
       "main": [
         [
           {
-            "node": "Répondre route inconnue",
+            "node": "Qualifier la réponse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qualifier la réponse": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
             "type": "main",
             "index": 0
           }
