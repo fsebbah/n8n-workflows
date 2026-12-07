@@ -464,7 +464,7 @@
           ]
         },
         "options": {
-          "fallbackOutput": "none"
+          "fallbackOutput": "extra"
         }
       },
       "typeVersion": 3.2
@@ -718,6 +718,36 @@
         "memberResourceNames": "={{ Array.isArray($json.body.resource_names) ? $json.body.resource_names.join(',') : $json.body.resource_names }}"
       },
       "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── azy.daily#791 — refus EXPLICITE d'une paire resource/operation non routée ─\n//\n// Avant : le `Switch` ne produisait AUCUNE sortie pour une paire inconnue\n// (`fallbackOutput: \"none\"` sur Contacts, aucune sortie de repli sur Drive). Le\n// workflow se terminait sans rien et n8n fermait la requête en HTTP 200 SANS\n// CORPS. Rien ne distinguait ce vide d'un résultat réellement vide — c'est la\n// « troisième cause du 200 vide » déjà corrigée sur Gmail, Agenda et Classroom\n// par azy.daily#645, et demandée ici par azy.mcp (#791, c.7489233750).\n//\n// Ce chemin n'est pas théorique : la route backend-to-backend de MCP\n// (`POST /api/tools/{tool_id}/execute`) relaie `operation` VERBATIM.\n//\n// ⚠️ On n'écho PAS le corps reçu : il contient le jeton OAuth. Seuls `resource`\n// et `operation` sont repris, et rien d'autre.\n//\n// ⚠️ `error_code` est publié DEUX FOIS, volontairement : MCP lit un `error_code`\n// À PLAT dans le corps (`_normalize_response`), et le poser aussi sous `error`\n// donne à l'appelant un code stable à tester. Même convention que #645.\nconst corps = ($input.first().json || {}).body || {};\nconst decrire = (v) => JSON.stringify(v === undefined ? null : v);\n\nreturn {\n  success: false,\n  data: null,\n  error_code: 'TOOL_ROUTE_UNKNOWN',\n  error: {\n    code: 'TOOL_ROUTE_UNKNOWN',\n    message: 'Paire non routée par ce serveur : resource=' + decrire(corps.resource) +\n             ', operation=' + decrire(corps.operation),\n    http_status: 400,\n  },\n  _trace: { http_status: 400, noeud: 'Route by Operation' },\n};\n"
+      },
+      "id": "route-inconnue-791",
+      "name": "Route inconnue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        1080
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "respond-route-inconnue-791",
+      "name": "Répondre route inconnue",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        900,
+        1080
+      ]
     }
   ],
   "connections": {
@@ -821,6 +851,13 @@
         [
           {
             "node": "removeMembers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route inconnue",
             "type": "main",
             "index": 0
           }
@@ -964,6 +1001,17 @@
         [
           {
             "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route inconnue": {
+      "main": [
+        [
+          {
+            "node": "Répondre route inconnue",
             "type": "main",
             "index": 0
           }
