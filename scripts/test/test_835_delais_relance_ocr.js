@@ -24,7 +24,12 @@
  *  5. DOCUMENT_TRONQUE quand l'échéance tombe avant d'avoir trouvé la fin du document ;
  *  6. `pages_processed` = somme de ce que MISTRAL déclare pour les pages obtenues ;
  *  7. les discriminants : on réinjecte chaque ancien comportement et on vérifie que le
- *     contrôle correspondant TOMBE. Un contrôle qui ne discrimine pas ne protège rien.
+ *     contrôle correspondant TOMBE. Un contrôle qui ne discrimine pas ne protège rien ;
+ *  8. ce que la correction ne doit PAS avoir changé ;
+ *  9. `pages_processed` PRÉSENT et numérique sur TOUS les chemins — le relais MCP facture
+ *     dessus et, si le champ manque, se replie sur `data.page_count`, c'est-à-dire la
+ *     taille du document (ocr_routes.py:162-164). Un champ manquant chez nous ferait
+ *     facturer le document entier sans qu'aucune erreur ne le signale.
  *
  * L'horloge est VIRTUELLE : `Date.now()` est remplacé dans le bac à sable et chaque faux
  * appel l'avance. Les scénarios de dépassement sont donc instantanés et déterministes —
@@ -336,6 +341,93 @@ const doc500 = { statusCode: 500, body: { message: 'Service unavailable.', code:
       ['confidence_scores_granularity', 'document', 'extract_footer', 'extract_header', 'include_blocks', 'include_image_base64', 'model']);
     controle('timeoutMs et echeanceMs ne polluent PAS le corps Mistral',
       ['timeoutMs', 'echeanceMs', 'timeout_ms'].filter(k => k in dClef.mistralRequest), []);
+  });
+
+  await section('9. `pages_processed` PRÉSENT sur tous les chemins (question de Mcp)', async () => {
+    // Pourquoi la présence compte autant que la valeur : le relais MCP facture sur
+    // `meta.usage.pages_processed` et, si le champ est ABSENT, se replie sur
+    // `data.page_count`, c'est-à-dire la taille du document (ocr_routes.py:162-164,
+    // confirmé par Mcp sur develop 624920b). Un champ manquant chez nous ferait donc
+    // facturer le document entier, sans qu'aucune erreur ne le signale.
+    const present = r => r && r.meta && r.meta.usage
+      && Object.prototype.hasOwnProperty.call(r.meta.usage, 'pages_processed')
+      && typeof r.meta.usage.pages_processed === 'number';
+
+    // (1) chemin normal, sans relance
+    const h1 = horlogeNeuve();
+    const d1 = await valider(BASE, h1);
+    const normal = { statusCode: 200, body: { pages: [{ index: 0, markdown: 'a', images: [], blocks: [], tables: [] },
+                                                      { index: 1, markdown: 'b', images: [], blocks: [], tables: [] }],
+                                              model: 'mistral-ocr-latest',
+                                              usage_info: { pages_processed: 2, doc_size_bytes: 10 } } };
+    const r1 = await execCode('Normalize Mistral (Sync)', { json: normal }, { 'Validate Input': d1 }, null, h1);
+    controle('(1) chemin normal : présent et numérique', [present(r1), r1.meta.usage.pages_processed], [true, 2]);
+
+    // (2) relance page par page, toutes les pages obtenues
+    const h2 = horlogeNeuve();
+    const d2 = await valider(BASE, h2);
+    const f2 = fauxMistral(i => (i < 3 ? pageOk(i) : horsLimite), h2, 1000);
+    const r2 = await execCode('Normalize Mistral (Sync)', { json: doc500 }, { 'Validate Input': d2 }, f2.helpers, h2);
+    controle('(2) relance complète : présent', [present(r2), r2.meta.usage.pages_processed], [true, 3]);
+
+    // (3) relance bornée qui abandonne des pages
+    const h3 = horlogeNeuve();
+    const d3 = await valider(BASE, h3);
+    h3.avancer(162000);
+    const f3 = fauxMistral(i => (i === 0 ? pageOk(0) : i === 1 ? erreur500 : i === 2 ? pageOk(2) : horsLimite), h3, 5000);
+    const r3 = await execCode('Normalize Mistral (Sync)', { json: doc500 }, { 'Validate Input': d3 }, f3.helpers, h3);
+    controle('(3) relance bornée : présent, et la page abandonnée non facturée',
+      [present(r3), r3.meta.usage.pages_processed, r3.data.page_count, r3.data.warnings], [true, 2, 3, ['PAGES_ABANDONNEES:2']]);
+
+    // (4) toutes les pages échouent → ABANDON. Il n'y a alors ni `meta` ni `data` : la
+    // réponse porte `success: false`. C'est ce qui protège la facturation, à condition
+    // que le relais teste `success` AVANT son repli — confirmé dans sa transcription,
+    // à reconfirmer dans son code.
+    const h4 = horlogeNeuve();
+    const d4 = await valider(BASE, h4);
+    const f4 = fauxMistral(() => erreur500, h4, 1000);
+    const r4 = await execCode('Normalize Mistral (Sync)', { json: doc500 }, { 'Validate Input': d4 }, f4.helpers, h4);
+    controle('(4) tout échoue : success false, aucun meta, donc rien à facturer',
+      [r4.success, r4.meta === undefined, r4.data === undefined, r4.error.code], [false, true, true, 'OCR_API_ERROR']);
+
+    // (5) ⚠️ `??` et non `||` sur le repli. Ce n'est PAS la correction d'un défaut
+    // atteignable : quand `facturables` vaut 0, `pages.length` vaut 0 aussi, donc les
+    // deux opérateurs rendent le même 0. C'est une GARDE, et elle porte sur la valeur de
+    // MISTRAL : si elle déclarait 0 en rendant des pages, un `||` y substituerait notre
+    // propre comptage. On relaie sa vérité, 0 compris.
+    const h5 = horlogeNeuve();
+    const d5 = await valider(BASE, h5);
+    const zeroMistral = { statusCode: 200, body: { pages: [{ index: 0, markdown: 'a', images: [], blocks: [], tables: [] },
+                                                           { index: 1, markdown: 'b', images: [], blocks: [], tables: [] }],
+                                                   model: 'mistral-ocr-latest',
+                                                   usage_info: { pages_processed: 0, doc_size_bytes: 10 } } };
+    const r5 = await execCode('Normalize Mistral (Sync)', { json: zeroMistral }, { 'Validate Input': d5 }, null, h5);
+    controle('(5) un 0 déclaré par Mistral est relayé, pas remplacé par 2', [present(r5), r5.meta.usage.pages_processed], [true, 0]);
+
+    const avecOu = nd('Normalize Mistral (Sync)').parameters.jsCode
+      .replace('pages_processed: data.usage_info?.pages_processed ?? pages.length',
+               'pages_processed: data.usage_info?.pages_processed || pages.length');
+    const r5b = await execCode('Normalize Mistral (Sync)', { json: zeroMistral }, { 'Validate Input': d5 }, null, h5, avecOu);
+    controle('(5) avec `||`, ce 0 devenait 2 : le contrôle DISCRIMINE', r5b.meta.usage.pages_processed, 2);
+
+    // (6) usage_info absent : le repli sur pages.length reste le bon compte, puisque
+    // toutes les pages ont été rendues.
+    const h6 = horlogeNeuve();
+    const d6 = await valider(BASE, h6);
+    const sansUsage = { statusCode: 200, body: { pages: [{ index: 0, markdown: 'a', images: [], blocks: [], tables: [] }],
+                                                 model: 'mistral-ocr-latest' } };
+    const r6 = await execCode('Normalize Mistral (Sync)', { json: sansUsage }, { 'Validate Input': d6 }, null, h6);
+    controle('(6) usage_info absent : repli sur le nombre de pages rendues', [present(r6), r6.meta.usage.pages_processed], [true, 1]);
+
+    // (7) le chemin asynchrone porte les mêmes garanties
+    const h7 = horlogeNeuve();
+    const d7 = await valider({ ...BASE, callback_url: 'https://api.test/rappel' }, h7);
+    h7.avancer(162000);
+    const f7 = fauxMistral(i => (i === 0 ? pageOk(0) : i === 1 ? erreur500 : i === 2 ? pageOk(2) : horsLimite), h7, 5000);
+    const r7 = await execCode('Normalize Mistral (Async)', { json: doc500 }, { 'Validate Input': d7 }, f7.helpers, h7);
+    const cb = r7.callbackBody;
+    controle('(7) async borné : présent dans le rappel, page abandonnée non facturée',
+      [typeof cb.meta.usage.pages_processed, cb.meta.usage.pages_processed, cb.data.warnings], ['number', 2, ['PAGES_ABANDONNEES:2']]);
   });
 
   console.log(`\n${echecs.length ? `❌ ${echecs.length}/${total} contrôle(s) en échec\n   - ` + echecs.join('\n   - ')
