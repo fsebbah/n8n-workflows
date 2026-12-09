@@ -29,7 +29,10 @@
  *  9. `pages_processed` PRÉSENT et numérique sur TOUS les chemins — le relais MCP facture
  *     dessus et, si le champ manque, se replie sur `data.page_count`, c'est-à-dire la
  *     taille du document (ocr_routes.py:162-164). Un champ manquant chez nous ferait
- *     facturer le document entier sans qu'aucune erreur ne le signale.
+ *     facturer le document entier sans qu'aucune erreur ne le signale ;
+ * 10. les AUTRES fournisseurs du même webhook : Mathpix et Google sont appelés par le
+ *     relais avec les mêmes 180 s, et le chemin Google faisait trois appels sans aucun
+ *     délai — dont un téléchargement de fichier depuis une URL fournie par l'appelant.
  *
  * L'horloge est VIRTUELLE : `Date.now()` est remplacé dans le bac à sable et chaque faux
  * appel l'avance. Les scénarios de dépassement sont donc instantanés et déterministes —
@@ -428,6 +431,79 @@ const doc500 = { statusCode: 500, body: { message: 'Service unavailable.', code:
     const cb = r7.callbackBody;
     controle('(7) async borné : présent dans le rappel, page abandonnée non facturée',
       [typeof cb.meta.usage.pages_processed, cb.meta.usage.pages_processed, cb.data.warnings], ['number', 2, ['PAGES_ABANDONNEES:2']]);
+  });
+
+  await section('10. Les autres fournisseurs du MÊME webhook (Mathpix, Google)', async () => {
+    // Mcp a confirmé (develop 624920b) que TOUS les chemins synchrones de `pdf-ocr` sont
+    // appelés par le relais avec 180 s : `provider: "mathpix"` depuis /api/ocr/math
+    // (branche is_pdf de _build_math_payload) et `provider: "google"` depuis
+    // /api/ocr/extract (azy.daily#146). Corriger le seul nœud Mistral aurait donc laissé
+    // le défaut en service sur deux fournisseurs qui facturent aussi à la page.
+    const ocrTimeout = n => nd(n).parameters.options.timeout;
+    controle('Mathpix Sync : même budget que Mistral', ocrTimeout('Mathpix OCR (Sync)'), '={{ $json.timeoutMs }}');
+    controle('Mathpix Sync : l\'expression rend 165 s', resoudre(ocrTimeout('Mathpix OCR (Sync)'), { timeoutMs: 165000 }), 165000);
+    controle('Mathpix Async : 300 s inchangé, aucun client synchrone', ocrTimeout('Mathpix OCR (Async)'), 300000);
+
+    // Google : les trois appels sont dans un Code node, donc le délai ne peut pas venir
+    // d'un paramètre de nœud. On exécute le code et on relève ce que chaque appel reçoit.
+    for (const nom of ['Google Vision (Sync)', 'Google Vision (Async)']) {
+      const src = nd(nom).parameters.jsCode;
+      controle(`${nom} : 3 appels, 3 bornes`,
+        [(src.match(/helpers\.httpRequest\(\{/g) || []).length, (src.match(/timeout: resteGoogle835\(\)/g) || []).length], [3, 3]);
+    }
+
+    // Mode « http » : téléchargement PUIS annotation. Les deux appels ensemble ne doivent
+    // pas pouvoir dépasser l'échéance — c'est tout l'intérêt d'une échéance absolue
+    // plutôt que de deux délais indépendants, qui l'auraient doublée.
+    const h = horlogeNeuve();
+    const d = await valider({ provider: 'google', file_url: 'https://b2.test/doc.pdf',
+      google_api_key: 'cle-google', user_id: 'u', guild_id: 'g', user_request: 'r' }, h);
+    controle('le budget est calculé quel que soit le fournisseur', [d.timeoutMs, d.googleMode], [165000, 'http']);
+
+    const vus = [];
+    const faux = { httpRequest: async (opt) => {
+      vus.push({ url: String(opt.url).slice(0, 34), timeout: opt.timeout, a: h.t });
+      h.avancer(50000);
+      if (opt.encoding === 'arraybuffer') return { statusCode: 200, body: Buffer.from('pdf') };
+      return { statusCode: 200, body: { responses: [{ fullTextAnnotation: { text: 'texte', pages: [] } }] } };
+    } };
+    await execCode('Google Vision (Sync)', { json: d }, {}, faux, h);
+    controle('mode http : 2 appels, le téléchargement PUIS l\'annotation', vus.length, 2);
+    // échéance = startTime + 165 s + 5 s = 170 s ; marge de réponse 3 s.
+    controle('1er appel : tout le budget restant (167 s)', vus[0].timeout, 167000);
+    controle('2e appel : ce qu\'il RESTE après le 1er (117 s), pas 167 s à nouveau', vus[1].timeout, 117000);
+    controle('⚠️ les deux appels ensemble ne dépassent pas l\'échéance',
+      vus.every(v => v.a + v.timeout <= d.echeanceMs), true);
+
+    // Discriminant : sans borne, le second appel aurait eu un délai indéfini.
+    const sansBorne = nd('Google Vision (Sync)').parameters.jsCode.replace(/,\n\s*timeout: resteGoogle835\(\)/g, '');
+    controle('(discriminant) injection faite', !sansBorne.includes('resteGoogle835()'), true);
+    const h2 = horlogeNeuve();
+    const d2 = await valider({ provider: 'google', file_url: 'https://b2.test/doc.pdf',
+      google_api_key: 'cle-google', user_id: 'u', guild_id: 'g', user_request: 'r' }, h2);
+    const vus2 = [];
+    const faux2 = { httpRequest: async (opt) => {
+      vus2.push({ timeout: opt.timeout });
+      h2.avancer(50000);
+      if (opt.encoding === 'arraybuffer') return { statusCode: 200, body: Buffer.from('pdf') };
+      return { statusCode: 200, body: { responses: [{ fullTextAnnotation: { text: 'texte', pages: [] } }] } };
+    } };
+    await execCode('Google Vision (Sync)', { json: d2 }, {}, faux2, h2, sansBorne);
+    // ⚠️ comparé par identité, pas par JSON : `JSON.stringify([undefined])` rend
+    // « [null] », donc un délai valant littéralement null aurait passé le contrôle.
+    controle('(discriminant) sans la correction, AUCUN appel n\'avait de délai',
+      [vus2.length, vus2.every(v => v.timeout === undefined)], [2, true]);
+
+    // Un appelant d'avant #835 (pas d'echeanceMs dans l'item) ne doit pas tomber sur NaN.
+    const h3 = horlogeNeuve();
+    const vus3 = [];
+    const faux3 = { httpRequest: async (opt) => {
+      vus3.push(opt.timeout);
+      if (opt.encoding === 'arraybuffer') return { statusCode: 200, body: Buffer.from('pdf') };
+      return { statusCode: 200, body: { responses: [{ fullTextAnnotation: { text: 't', pages: [] } }] } };
+    } };
+    await execCode('Google Vision (Sync)', { json: { googleMode: 'http', fileUrl: 'https://b2.test/d.pdf', googleApiKey: 'k' } }, {}, faux3, h3);
+    controle('sans echeanceMs : repli sur 165 s, jamais NaN ni undefined', vus3, [165000, 165000]);
   });
 
   console.log(`\n${echecs.length ? `❌ ${echecs.length}/${total} contrôle(s) en échec\n   - ` + echecs.join('\n   - ')
