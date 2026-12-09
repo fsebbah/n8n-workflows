@@ -16,7 +16,9 @@
  *  5. blocks : absents sans include_blocks ; avec, types normalisés, header/footer exclus, bbox convertie ;
  *  6. tables : absentes sans table_format "html" ; avec, lien dans le markdown et tableau dans tables[] ;
  *  7. images jamais rendues ;
- *  8. relance page par page sur un 500 de Mistral, PAGE_FAILED, usage.pages = pages du document ;
+ *  8. relance page par page sur un 500 de Mistral, PAGE_FAILED, et `pages_processed` = pages
+ *     RÉELLEMENT obtenues (azy.daily#835 — il annonçait la taille du document, pages en échec
+ *     comprises, et chat.api facture sur ce champ) ;
  *  9. forme lisible par MCP (lecture de azy.mcp#834 transcrite) : dans `data` ;
  * 10. image-ocr rend la même forme ; 11. chemin Google (réponse construite, non mesuré) ;
  * 12. documentation.
@@ -410,7 +412,13 @@ async function hors_ligne() {
     controle('deux pages ; la page en échec est listée, vide', pd(r).map(p => [p.index, p.markdown === '' ? '' : 'texte', p.header, p.page_width]),
       [[1, 'texte', 'Aliyah 1\nKI TEITZEI ALIYAH 1 · ÉDITION BILINGUE', 721], [2, '', null, null]]);
     controle('warnings : PAGE_FAILED:2', r.json.data.warnings, ['PAGE_FAILED:2']);
-    controle('usage.pages_processed = pages du document (2), page_count 2', [r.json.meta.usage.pages_processed, r.json.data.page_count], [2, 2]);
+    // ⚠️ RESSERRÉ, azy.daily#835 — ce contrôle exigeait 2, c'est-à-dire la taille du
+    // DOCUMENT, page en échec comprise. Il encodait le défaut : chat.api facture sur ce
+    // champ, donc nous facturions une page vide. Il exige désormais la somme des
+    // `usage_info.pages_processed` que MISTRAL rend pour les pages obtenues — sa vérité,
+    // pas notre comptage. La taille du document reste lisible dans `page_count`.
+    controle('pages_processed = pages OBTENUES (1), page_count = taille du document (2)',
+      [r.json.meta.usage.pages_processed, r.json.data.page_count], [1, 2]);
     controle('texte du document = la page lue', r.json.data.text.startsWith(M.pages0.reponse.pages[0].markdown), true);
     controle('appels : pages [0] à [3] en parallèle, puis un second essai de [1]', f.appels.map(a => a.body.pages), [[0], [1], [2], [3], [1]]);
     const a0 = f.appels[0] || {};
@@ -418,7 +426,9 @@ async function hors_ligne() {
       [a0.method, a0.url, a0.body && a0.body.extract_header, a0.body && a0.body.document, a0.returnFullResponse, a0.ignoreHttpStatusErrors, a0.json],
       ['POST', 'https://api.mistral.ai/v1/ocr', true, { type: 'document_url', document_url: BASE.file_url }, true, true, true]);
     controle('clé dans l\'en-tête des appels, absente de la réponse', [(a0.headers || {}).Authorization === `Bearer ${CLE}`, JSON.stringify(r.json).includes(CLE)], [true, false]);
-    controle('MCP lit 2 pages, le détail et l\'avertissement', [r.mcp.pages, r.mcp.page_details && r.mcp.page_details.length, r.mcp.warnings], [2, 2, ['PAGE_FAILED:2']]);
+    // `lectureMcp().pages` lit `usage.pages_processed` : c'est l'assiette de facturation
+    // du relais, donc 1 ici, tandis que le détail porte bien les 2 pages du document.
+    controle('MCP facture 1 page, voit le détail des 2 et l\'avertissement', [r.mcp.pages, r.mcp.page_details && r.mcp.page_details.length, r.mcp.warnings], [1, 2, ['PAGE_FAILED:2']]);
 
     const opts = fauxMistral(i => (i === 0 ? M.pages0 : i === 1 ? M.pages1 : M.horsLimite));
     const ro = await chaineSync({ ...BASE, include_blocks: true, table_format: 'html' }, reponse(M.doc500), opts.helpers);
@@ -430,7 +440,7 @@ async function hors_ligne() {
 
     const auDela = fauxMistral((i, n) => (i === 0 ? M.pages0 : i === 1 ? M.pages1 : i === 2 ? (n === 0 ? M.pages1 : M.horsLimite) : M.horsLimite));
     const rd = await chaineSync(BASE, reponse(M.doc500), auDela.helpers);
-    controle('échec passager au-delà de la fin : pas de page fantôme', [pd(rd).length, rd.json.data.warnings, rd.json.meta.usage.pages_processed], [2, ['PAGE_FAILED:2'], 2]);
+    controle('échec passager au-delà de la fin : pas de page fantôme, 1 page facturée', [pd(rd).length, rd.json.data.warnings, rd.json.meta.usage.pages_processed], [2, ['PAGE_FAILED:2'], 1]);
 
     const panne = fauxMistral(() => M.pages1);
     const rpa = await chaineSync(BASE, reponse(M.doc500), panne.helpers);
@@ -448,7 +458,7 @@ async function hors_ligne() {
     const sa = await execCode(PDF, 'Normalize Mistral (Async)', { json: reponse(M.doc500) }, { 'Validate Input': va }, fa.helpers);
     const cb = (sa.callbackBody || {}).data || {};
     controle('chemin async : même relance, même forme dans le rappel',
-      [sa.callbackBody && sa.callbackBody.status, (cb.page_details || []).length, cb.warnings, sa.callbackBody && sa.callbackBody.meta.usage.pages_processed], ['completed', 2, ['PAGE_FAILED:2'], 2]);
+      [sa.callbackBody && sa.callbackBody.status, (cb.page_details || []).length, cb.warnings, sa.callbackBody && sa.callbackBody.meta.usage.pages_processed], ['completed', 2, ['PAGE_FAILED:2'], 1]);
   });
 
   await section('9. Forme lisible par MCP (lecture azy.mcp#834 transcrite)', async () => {
@@ -622,9 +632,9 @@ async function en_ligne() {
     ['tbl-0', true, true, false]);
   const c = await essai('sh23.pdf', { extract_header_footer: true });
   console.log(`     p. 2-3 (${c.premier_statut}, ${c.correlation}) → relance : warnings ${JSON.stringify(c.json.data.warnings)}, usage ${JSON.stringify(c.json.meta.usage)}, ${JSON.stringify(c.json._trace.service_response.relance_page_par_page)}`);
-  controle('en ligne — p. 2-3 : 500 puis relance, document rendu, PAGE_FAILED:2, 2 pages facturées',
+  controle('en ligne — p. 2-3 : 500 puis relance, document rendu, PAGE_FAILED:2, 1 page facturée',
     [c.premier_statut, c.json.success, c.json.data.warnings, c.json.meta.usage.pages_processed, c.json.data.page_details[0].markdown.length > 100],
-    [500, true, ['PAGE_FAILED:2'], 2, true]);
+    [500, true, ['PAGE_FAILED:2'], 1, true]);
   controle('en ligne — clé absente des sorties', [a, b, c].some(x => JSON.stringify(x).includes(cle)), false);
   console.log(`     ${appels} appels Mistral`);
   fs.rmSync(tmp, { recursive: true, force: true });
