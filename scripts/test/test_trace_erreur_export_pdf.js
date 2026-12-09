@@ -61,14 +61,24 @@ const verifier = (intitule, obtenu, attendu) => {
  * @param envUrl      $env.REDIS_XADD_SERVICE_URL
  * @param panne       true : le service de trace répond par une erreur
  */
-async function tracer(erreur, demande, { envUrl = 'http://host3.local:7000/', panne = false } = {}) {
+async function tracer(erreur, demande,
+                      { envUrl = 'http://host3.local:7000/', panne = false, acces = false } = {}) {
   const appels = [];
   const journal = [];
   const ctx = vm.createContext({
     $input: { first: () => ({ json: erreur }) },
+    // ⚠️⚠️ LE POINT LE PLUS IMPORTANT DE CE FICHIER, et son ancien angle mort.
+    // Ce bac à sable fournissait un `$()` QUI MARCHE. La suite passait donc avec des
+    // champs renseignés, pendant qu'en production ils sortaient VIDES — mesuré le
+    // 2026-12-09 sur toutes les traces publiées depuis le 2026-11-12, dont trois
+    // échecs d'appelant réels (12/11, 20/11, 30/11). Un test plus généreux que la
+    // réalité ne teste rien.
+    // `Tracer l'échec` est placé APRÈS `Respond Error` : depuis cette position,
+    // `$('<nœud>').first()` ne se résout pas. Le défaut est donc le DÉFAUT, et
+    // `acces: true` ne sert qu'à vérifier le repli.
     $: (nom) => {
+      if (!acces) throw new Error(`Referenced node is unexecuted: ${nom}`);
       if (nom === 'Validate Input' && demande === null) {
-        // Message calqué sur celui de n8n quand un nœud n'a pas été exécuté.
         throw new Error(`Referenced node is unexecuted: ${nom}`);
       }
       return { first: () => ({ json: demande }) };
@@ -88,12 +98,38 @@ async function tracer(erreur, demande, { envUrl = 'http://host3.local:7000/', pa
   return { retour: r, appels, journal };
 }
 
+/**
+ * Exécute « Normalize Error » — c'est LUI qui construit le diagnostic, et il est
+ * placé AVANT le nœud de réponse, donc ses accès aux amonts se résolvent.
+ * @param item     l'item d'erreur reçu (branche d'erreur d'un amont)
+ * @param amonts   { '<nom de nœud>': json } — tout nœud absent LÈVE, comme n8n
+ */
+function normaliser(item, amonts = {}) {
+  const ctx = vm.createContext({
+    $input: { first: () => ({ json: item }) },
+    $: (nom) => {
+      if (!(nom in amonts)) throw new Error(`Referenced node is unexecuted: ${nom}`);
+      return { first: () => ({ json: amonts[nom] }) };
+    },
+  });
+  return vm.runInContext(
+    `(function () {\n${noeud('Normalize Error').parameters.jsCode}\n})()`, ctx)[0].json;
+}
+
 const ERREUR = {
   success: false,
   error: 'Chromium failed to print the PDF; page too large',
   error_code: 'PDF_GENERATION_FAILED',
   http_status: 502,
+  // Posé par « Normalize Error », qui est AVANT le nœud de réponse et peut donc
+  // encore atteindre ses amonts. C'est par l'item que le diagnostic traverse.
+  _trace: { template: 'bavli-visavis', format: 'pdf',
+            correlation_id: 'corr-42', source: 'validation' },
 };
+// La même erreur telle qu'elle arrivait AVANT le correctif : sans diagnostic.
+const ERREUR_SANS_TRACE = (() => {
+  const e = { ...ERREUR }; delete e._trace; return e;
+})();
 const DEMANDE = {
   url: 'http://webs.local:3100/render/pdf',
   corps: {
@@ -144,9 +180,15 @@ const DEMANDE = {
     verifier('event', f.event, 'document_render_failed');
     verifier('error_code', f.error_code, 'PDF_GENERATION_FAILED');
     verifier('http_status en CHAÎNE (convention des streams)', f.http_status, '502');
-    verifier('template', f.template, 'bavli-visavis');
-    verifier('filename', f.filename, 'Pesachim_20a.pdf');
-    verifier('format déduit de l\'URL de rendu', f.format, 'pdf');
+    verifier('template, depuis le diagnostic de l\'item', f.template, 'bavli-visavis');
+    verifier('format, depuis le diagnostic de l\'item', f.format, 'pdf');
+    verifier('trace_source dit QUEL accès a répondu', f.trace_source, 'validation');
+    // ⚠️ `filename` N'EST PLUS PUBLIÉ. Décision du 2026-12-09 : le champ était INERTE
+    // depuis le 2026-11-12 (toujours vide), et réparer le diagnostic l'aurait
+    // RALLUMÉ. C'est un passe-plat — `body.filename` tel quel, à défaut
+    // `massekhet_daf` — donc rien ne garantit ce qu'un appelant y met, et un nom de
+    // document nomme souvent son sujet. `template` et `format` classent la panne.
+    verifier('filename n\'est PLUS publié', 'filename' in f, false);
     verifier('correlation_id relayé', f.correlation_id, 'corr-42');
     verifier('horodatage en UTC avec le Z', /Z$/.test(f.failed_at), true);
     verifier('la branche ne réinjecte rien', retour, []);
@@ -172,8 +214,12 @@ const DEMANDE = {
 
   console.log('\n⚠️ correlation_id ABSENT, jamais une chaîne vide');
   {
+    // La source est désormais le diagnostic de l'item : c'est LÀ qu'il faut retirer
+    // l'identifiant, sinon on teste un chemin qui n'est plus emprunté.
     const sansCorr = Object.assign({}, DEMANDE, { correlation_id: null });
-    const { appels } = await tracer(ERREUR, sansCorr);
+    const errSansCorr = Object.assign({}, ERREUR,
+      { _trace: Object.assign({}, ERREUR._trace, { correlation_id: '' }) });
+    const { appels } = await tracer(errSansCorr, sansCorr);
     // Un repli `|| ''` publierait du vide qui a l'air présent : un consommateur
     // croirait tenir un identifiant d'appariement et n'apparierait rien.
     verifier('le champ n\'est pas posé du tout',
@@ -181,16 +227,38 @@ const DEMANDE = {
     verifier('mais la trace part quand même', appels.length, 1);
   }
 
-  console.log('\nUn amont qui n\'a pas tourné ne fait pas tomber le nœud');
+  console.log('\nAucun accès, aucun diagnostic — le nœud reste inoffensif');
   {
-    // `Normalize Error` est atteignable depuis Validate Input, gotenberg.api ET
-    // Préparer catalogue. Dans le dernier cas `Validate Input` n'a jamais tourné, et
-    // n8n LÈVE sur la référence — un `?.` n'y suffirait pas, d'où le try/catch.
-    const { appels, retour } = await tracer(ERREUR, null);
+    // Le pire cas : `$()` lève (réalité de cette position) ET l'item ne porte pas de
+    // diagnostic. C'est EXACTEMENT ce qui se passait du 2026-11-12 au 2026-12-09, et
+    // ce que la trace publiait alors — des champs vides. La trace doit malgré tout
+    // partir, avec son code d'erreur, et `trace_source` doit DIRE que rien n'a été
+    // trouvé plutôt que de laisser croire qu'il n'y avait rien à dire.
+    const { appels, retour } = await tracer(ERREUR_SANS_TRACE, null);
     verifier('la trace part quand même', appels.length, 1);
     verifier('template vide plutôt qu\'une exception', appels[0].body.fields.template, '');
+    verifier('format vide plutôt qu\'une exception', appels[0].body.fields.format, '');
+    verifier('trace_source le DIT', appels[0].body.fields.trace_source, 'item-absent');
     verifier('error_code conservé', appels[0].body.fields.error_code, 'PDF_GENERATION_FAILED');
+    verifier('correlation_id absent, pas vide',
+      'correlation_id' in appels[0].body.fields, false);
     verifier('aucune exception remontée', retour, []);
+  }
+
+  console.log('\nLe repli par les amonts ne sert QUE si l\'accès fonctionne');
+  {
+    // `acces: true` modélise une position où `$()` se résout — ce n'est PAS celle du
+    // nœud de trace. Le repli existe pour ne rien perdre si n8n change, pas pour
+    // porter le diagnostic au quotidien.
+    const { appels } = await tracer(ERREUR_SANS_TRACE, DEMANDE, { acces: true });
+    verifier('template retrouvé par le repli', appels[0].body.fields.template, 'bavli-visavis');
+    verifier('format retrouvé par le repli', appels[0].body.fields.format, 'pdf');
+    verifier('correlation_id retrouvé par le repli',
+      appels[0].body.fields.correlation_id, 'corr-42');
+    verifier('mais trace_source dit que le diagnostic manquait',
+      appels[0].body.fields.trace_source, 'item-absent');
+    verifier('et filename n\'est pas publié pour autant',
+      'filename' in appels[0].body.fields, false);
   }
 
   console.log('\nUne panne du service de trace n\'altère rien');
@@ -209,6 +277,78 @@ const DEMANDE = {
     verifier('aucune exception', retour, []);
     verifier('et c\'est dit dans le journal',
       journal.some((m) => /REDIS_XADD_SERVICE_URL absent/.test(m)), true);
+  }
+
+  console.log('\n⚠️ Les quatre clés de rétention sont PRÉSENTES, pas seulement fausses');
+  {
+    // Mesuré le 2026-12-08 : le conteneur n8n ne porte AUCUNE variable
+    // EXECUTIONS_DATA_*, donc une clé absente retombe sur le défaut interne de n8n,
+    // qui CONSERVE. Prouvé par les deux seules exécutions en « error » du parc,
+    // toutes deux sur des workflows à clé absente. Ici deux clés manquaient, et un
+    // échec NON rattrapé aurait laissé le corps complet de la requête en base.
+    for (const cle of ['saveDataSuccessExecution', 'saveDataErrorExecution',
+                       'saveManualExecutions', 'saveExecutionProgress']) {
+      verifier(`${cle} est présente`, cle in wf.settings, true);
+    }
+    verifier('saveDataErrorExecution = none', wf.settings.saveDataErrorExecution, 'none');
+    verifier('saveManualExecutions = false', wf.settings.saveManualExecutions, false);
+  }
+
+  console.log('\n🔴 Le diagnostic ne doit PAS partir à l\'appelant');
+  {
+    // Le revers du correctif : un champ ajouté à l'item est renvoyé tel quel si la
+    // réponse vaut `JSON.stringify($json)`. L'enveloppe doit être EXPLICITE.
+    const corps = noeud('Respond Error').parameters.responseBody;
+    verifier('Respond Error ne sérialise pas l\'item entier',
+      /JSON\.stringify\(\$json\)\s*\}\}/.test(corps), false);
+    verifier('l\'enveloppe ne mentionne pas _trace', corps.includes('_trace'), false);
+    for (const cle of ['success', 'error:', 'error_code:', 'http_status:']) {
+      verifier(`l'enveloppe porte ${cle}`, corps.includes(cle), true);
+    }
+  }
+
+  console.log('\nNormalize Error — le diagnostic, et ses quatre amonts');
+  {
+    const VALIDATION = { url: 'http://prod001.local:3100/render/epub',
+                         corps: { template: 'document' }, correlation_id: 'c-1' };
+    let r = normaliser({ error: { message: 'boom' } }, { 'Validate Input': VALIDATION });
+    verifier('source = validation', r._trace.source, 'validation');
+    verifier('template depuis la validation', r._trace.template, 'document');
+    verifier('format depuis l\'URL', r._trace.format, 'epub');
+    verifier('correlation_id repris', r._trace.correlation_id, 'c-1');
+
+    // Chemin du catalogue : Validate Input n'a JAMAIS tourné.
+    r = normaliser({ error: { message: 'boom' } },
+                   { 'Préparer catalogue': { url: 'http://prod001.local:3100/templates' } });
+    verifier('source = catalogue', r._trace.source, 'catalogue');
+    verifier('format = templates', r._trace.format, 'templates');
+    verifier('template vide sur ce chemin', r._trace.template, '');
+
+    // Aucun nœud intermédiaire : il reste le webhook, toujours exécuté.
+    r = normaliser({ error: { message: 'boom' } },
+                   { 'Webhook (générique)': { body: { template: 'transcription',
+                                                      format: 'EPUB ', correlation_id: 'c-2' } } });
+    verifier('source = webhook', r._trace.source, 'webhook');
+    verifier('template depuis le corps reçu', r._trace.template, 'transcription');
+    verifier('format normalisé en minuscules', r._trace.format, 'epub');
+    verifier('correlation_id depuis le corps', r._trace.correlation_id, 'c-2');
+
+    // Rien du tout : le diagnostic le DIT, il ne fait pas semblant.
+    r = normaliser({ error: { message: 'boom' } }, {});
+    verifier('source = aucune', r._trace.source, 'aucune');
+    verifier('et les champs sont vides', [r._trace.template, r._trace.format], ['', '']);
+
+    // L'item lui-même porte la demande — cas mesuré sur DOC - Pièces commerciales.
+    r = normaliser({ error: { message: 'boom' }, url: 'http://x/render/pdf',
+                     corps: { template: 'bavli-visavis' }, correlation_id: 'c-3' }, {});
+    verifier('source = item quand l\'item suffit', r._trace.source, 'item');
+    verifier('template depuis l\'item', r._trace.template, 'bavli-visavis');
+
+    // Le classement d'erreur ne doit pas avoir bougé.
+    r = normaliser({ error: { message: '400 - "{\"error\":\"x\",\"error_code\":\"INVALID_DATA\"}"' } },
+                   { 'Validate Input': VALIDATION });
+    verifier('le code du service est toujours restitué', r.error_code, 'INVALID_DATA');
+    verifier('le statut du service est toujours restitué', r.http_status, 400);
   }
 
   console.log(`\nRésultat : ${ok} ok, ${echecs.length} échec(s)\n`);
