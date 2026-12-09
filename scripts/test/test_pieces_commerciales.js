@@ -38,6 +38,11 @@ function ok(nom, condition, detail) {
 const wf = JSON.parse(fs.readFileSync(FICHIER, 'utf8'));
 const noeud = (n) => (wf.nodes || []).find((x) => x.name === n);
 const code = (n) => ((noeud(n) || {}).parameters || {}).jsCode || '';
+// ⚠️ À utiliser pour TOUT invariant portant sur ce que le code FAIT. Les nœuds de
+// ce workflow documentent abondamment ce qu'ils ne font pas — « webs.local retiré »,
+// « jamais html_base64 » — et un contrôle qui grep le source brut attrape sa propre
+// documentation au lieu d'un défaut. Vu deux fois sur ce fichier.
+const sansCommentaires = (src) => src.replace(/^\s*\/\/.*$/gm, '');
 
 console.log('\n1. rétention — les quatre clés à zéro, échecs compris');
 const s = wf.settings || {};
@@ -85,10 +90,19 @@ ok('la liste blanche est dans le workflow, pas dans une variable',
    /const HOTES_PERMIS = \[/.test(validation));
 ok('elle contient l\'instance en service (prod001, port 3100)',
    /prod001\.local:3100/.test(validation));
-ok('elle contient le repli de l\'infra (webs, port 3100)',
-   /webs\.local:3100/.test(validation));
-ok('host2.local n\'y figure pas', !/host2\.local/.test(validation),
+// ⚠️ La liste ne contient QU'UN hôte, et c'est voulu. webs.local:3100 y figurait
+// comme « repli » jusqu'au 2026-12-09 — mesuré, il rend 404 sur les deux routes de
+// ce workflow : son openapi.json ne publie que /render/pdf et /render/epub. Un faux
+// repli égare, parce que son 404 ressort en PDF_GENERATION_FAILED, donc en panne de
+// rendu et non en erreur de configuration.
+ok('webs.local n\'y figure plus — ce n\'était pas un repli, il rend 404 ici',
+   !/webs\.local/.test(sansCommentaires(validation)),
+   'l\'ancienne instance ne sert ni /render/html ni /render/office');
+ok('host2.local n\'y figure pas', !/host2\.local/.test(sansCommentaires(validation)),
    'host2 n\'héberge plus rien de ce parc');
+ok('la liste ne contient qu\'un seul hôte, et le refus le dit au singulier',
+   (sansCommentaires(validation).match(/'[a-z0-9.]+\.local:\d+'/g) || []).length === 1,
+   'tout hôte ajouté doit être mesuré sur LES DEUX routes avant d\'entrer');
 ok('la garde REFUSE ce qui n\'est pas dans la liste',
    /if \(!HOTES_PERMIS\.includes\(hote\)\)/.test(validation));
 ok('le refus est classé GOTENBERG_HOST_REFUSED en 400',
@@ -106,12 +120,21 @@ const trace = code('Tracer l\'échec');
 // de trace NOMME `html_base64` et `file_base64` dans son en-tête, précisément pour
 // dire qu'il ne les publie jamais — un contrôle qui tombe là-dessus attrape sa
 // propre documentation, pas un défaut. L'invariant porte sur le CODE exécuté.
-const sansCommentaires = (src) => src.replace(/^\s*\/\/.*$/gm, '');
 for (const champ of ['html_base64', 'file_base64']) {
   ok(`la trace ne publie pas ${champ}`, !sansCommentaires(trace).includes(champ));
-  ok(`Normalize Error ne publie pas ${champ}`,
-     !sansCommentaires(code('Normalize Error')).includes(champ));
 }
+// ⚠️ `Normalize Error` NOMME les deux champs, et c'est licite : il en prend la
+// LONGUEUR pour la trace, et publie un nombre. L'invariant n'est pas « le nom
+// n'apparaît pas » — ce serait rejeter la mesure elle-même — mais « la pièce
+// n'est publiée nulle part ». On retire donc l'expression de mesure, puis on
+// exige que plus aucune occurrence ne subsiste.
+const MESURE = /String\(\s*corps\.html_base64\s*\|\|\s*corps\.file_base64\s*\|\|\s*''\s*\)\.length/;
+const normalize = sansCommentaires(code('Normalize Error'));
+ok('Normalize Error mesure la TAILLE de la pièce', MESURE.test(normalize),
+   'sans cette mesure, octets_base64 vaudrait 0 et le diagnostic perdrait la taille');
+ok('Normalize Error ne publie la pièce NULLE PART, seulement sa taille',
+   !/html_base64|file_base64/.test(normalize.replace(new RegExp(MESURE.source, 'g'), 'TAILLE')),
+   'une occurrence hors de la mesure de longueur publierait la facture');
 ok('la trace ne publie pas le nom du fichier',
    !/champs\.filename|filename:/.test(trace),
    'un nom de facture nomme un client');
@@ -121,7 +144,8 @@ ok('la trace ne publie pas l\'empreinte',
 ok('la trace publie la TAILLE, qui suffit au diagnostic',
    /octets_base64/.test(trace));
 ok('correlation_id n\'est posé que s\'il existe',
-   /if \(demande\.correlation_id\)/.test(trace),
+   /if \(corr\) champs\.correlation_id/.test(trace)
+   && !/correlation_id:\s*String\([^)]*\|\|\s*''\s*\)/.test(trace),
    'un repli `|| ""` publierait du vide qui a l\'air présent');
 ok('le nœud de validation ne renvoie jamais la pièce dans son message',
    !/\$\{piece\}|\+ piece|citer\(piece\)/.test(validation));
@@ -168,6 +192,65 @@ ok('les deux branches d\'erreur mènent à Normalize Error',
    wf.connections['gotenberg.api (pièce)'].main[1][0].node === 'Normalize Error');
 ok('la trace est APRÈS la réponse, donc l\'appelant ne l\'attend pas',
    wf.connections['Respond Error'].main[0][0].node === 'Tracer l\'échec');
+
+console.log('\n8. le diagnostic traverse la réponse — et ne part PAS à l\'appelant');
+// ⚠️ LE CONTRÔLE LE PLUS IMPORTANT DE CETTE SECTION.
+// Mesuré le 2026-12-09 : `$('<nœud>').first()` ne se résout pas depuis
+// « Tracer l'échec », placé après « Respond Error ». Les 13 traces de
+// DOC - Render PDF publiées depuis le 2026-11-12 portent `template`, `filename`
+// et `format` VIDES — un mois de traces inutiles que personne n'a vues, parce
+// qu'une trace vide ressemble à « rien à signaler ».
+// Ce qui traverse un nœud de réponse, c'est l'ITEM. D'où le diagnostic posé par
+// « Normalize Error » dans l'item, et lu par la trace dans son propre `$input`.
+const normErr = sansCommentaires(code('Normalize Error'));
+ok('Normalize Error pose le diagnostic dans l\'item', /_trace:\s*diagnostic/.test(normErr));
+ok('il essaie PLUSIEURS accès, et non le seul qui est cassé',
+   /candidats\.push\(\['item'/.test(normErr)
+   && /candidats\.push\(\['validation'/.test(normErr)
+   && /candidats\.push\(\['webhook'/.test(normErr),
+   'un accès unique qui échoue redonne exactement le défaut mesuré');
+ok('il dit QUEL accès a fourni la valeur', /source:\s*nom/.test(normErr),
+   'sans ce champ, une trace vide ne distingue pas « rien à publier » de « accès cassé »');
+ok('la trace lit le diagnostic dans son propre item',
+   /const diag = erreur\._trace \|\| \{\}/.test(sansCommentaires(trace)));
+ok('la trace publie trace_source', /trace_source:/.test(trace));
+ok('route et hote viennent du diagnostic AVANT l\'ancien accès',
+   /route: String\(diag\.route \|\| demande\.forme/.test(trace)
+   && /hote: String\(diag\.hote \|\| demande\.hote/.test(trace),
+   'l\'ordre compte — `demande` est précisément la source qui ne se résout pas');
+
+// 🔴 Le revers du correctif : un champ ajouté à l'item PART à l'appelant si la
+// réponse est construite par `JSON.stringify($json)`. L'enveloppe doit donc être
+// EXPLICITE, et ne porter que les quatre clés publiques.
+const corpsReponse = ((noeud('Respond Error') || {}).parameters || {}).responseBody || '';
+ok('Respond Error ne renvoie PAS l\'item entier',
+   !/JSON\.stringify\(\$json\)\s*\}\}/.test(corpsReponse),
+   '`JSON.stringify($json)` ferait fuir _trace — donc l\'hôte de rendu — à l\'appelant');
+ok('l\'enveloppe est explicite et porte les quatre clés publiques',
+   ['success', 'error:', 'error_code:', 'http_status:'].every((k) => corpsReponse.includes(k)));
+ok('l\'enveloppe ne mentionne pas _trace', !corpsReponse.includes('_trace'));
+
+console.log('\n9. un gotenberg_url invalide est une faute de l\'APPELANT, pas de l\'environnement');
+// Mesuré le 2026-12-09 : `gotenberg_url: "pas-une-url"` rendait 500 CONFIG_MISSING
+// en accusant notre environnement, alors que GOTENBERG_API_URL était bien posée.
+// Un 500 dit « notre panne » et invite à réessayer ; la faute est dans la requête
+// et se reproduira à l'identique.
+ok('la valeur fournie et le défaut sont LUS SÉPARÉMENT',
+   /const fourni = String\(body\.gotenberg_url \|\| ''\)/.test(validation)
+   && /const defaut = String\(\$env\.GOTENBERG_API_URL \|\| ''\)/.test(validation),
+   'un seul `||` ne permet pas de distinguer les deux fautes');
+ok('une URL fournie invalide rend « payload invalide » — donc 400',
+   /if \(fourni\) \{[\s\S]{0,200}payload invalide — "gotenberg_url"/.test(validation));
+ok('Normalize Error classe ce message en INVALID_DATA 400',
+   /champ requis\|payload invalide/.test(code('Normalize Error')),
+   'le motif doit couvrir le message levé, sinon le refus ressort en 502');
+ok('l\'environnement absent garde son propre message, distinct',
+   /GOTENBERG_API_URL absent de l'environnement/.test(validation)
+   && /GOTENBERG_API_URL invalide dans l'environnement/.test(validation),
+   'deux fautes, deux messages — sinon le diagnostic désigne la mauvaise');
+ok('CONFIG_MISSING reste réservé à l\'environnement',
+   /GOTENBERG_API_URL/.test(code('Normalize Error'))
+   && /CONFIG_MISSING/.test(code('Normalize Error')));
 
 console.log(`\n${reussis} contrôles réussis, ${echoues} échoués`);
 process.exit(echoues ? 1 : 0);
