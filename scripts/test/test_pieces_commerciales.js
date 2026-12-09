@@ -38,6 +38,11 @@ function ok(nom, condition, detail) {
 const wf = JSON.parse(fs.readFileSync(FICHIER, 'utf8'));
 const noeud = (n) => (wf.nodes || []).find((x) => x.name === n);
 const code = (n) => ((noeud(n) || {}).parameters || {}).jsCode || '';
+// ⚠️ À utiliser pour TOUT invariant portant sur ce que le code FAIT. Les nœuds de
+// ce workflow documentent abondamment ce qu'ils ne font pas — « webs.local retiré »,
+// « jamais html_base64 » — et un contrôle qui grep le source brut attrape sa propre
+// documentation au lieu d'un défaut. Vu deux fois sur ce fichier.
+const sansCommentaires = (src) => src.replace(/^\s*\/\/.*$/gm, '');
 
 console.log('\n1. rétention — les quatre clés à zéro, échecs compris');
 const s = wf.settings || {};
@@ -85,10 +90,19 @@ ok('la liste blanche est dans le workflow, pas dans une variable',
    /const HOTES_PERMIS = \[/.test(validation));
 ok('elle contient l\'instance en service (prod001, port 3100)',
    /prod001\.local:3100/.test(validation));
-ok('elle contient le repli de l\'infra (webs, port 3100)',
-   /webs\.local:3100/.test(validation));
-ok('host2.local n\'y figure pas', !/host2\.local/.test(validation),
+// ⚠️ La liste ne contient QU'UN hôte, et c'est voulu. webs.local:3100 y figurait
+// comme « repli » jusqu'au 2026-12-09 — mesuré, il rend 404 sur les deux routes de
+// ce workflow : son openapi.json ne publie que /render/pdf et /render/epub. Un faux
+// repli égare, parce que son 404 ressort en PDF_GENERATION_FAILED, donc en panne de
+// rendu et non en erreur de configuration.
+ok('webs.local n\'y figure plus — ce n\'était pas un repli, il rend 404 ici',
+   !/webs\.local/.test(sansCommentaires(validation)),
+   'l\'ancienne instance ne sert ni /render/html ni /render/office');
+ok('host2.local n\'y figure pas', !/host2\.local/.test(sansCommentaires(validation)),
    'host2 n\'héberge plus rien de ce parc');
+ok('la liste ne contient qu\'un seul hôte, et le refus le dit au singulier',
+   (sansCommentaires(validation).match(/'[a-z0-9.]+\.local:\d+'/g) || []).length === 1,
+   'tout hôte ajouté doit être mesuré sur LES DEUX routes avant d\'entrer');
 ok('la garde REFUSE ce qui n\'est pas dans la liste',
    /if \(!HOTES_PERMIS\.includes\(hote\)\)/.test(validation));
 ok('le refus est classé GOTENBERG_HOST_REFUSED en 400',
@@ -106,7 +120,6 @@ const trace = code('Tracer l\'échec');
 // de trace NOMME `html_base64` et `file_base64` dans son en-tête, précisément pour
 // dire qu'il ne les publie jamais — un contrôle qui tombe là-dessus attrape sa
 // propre documentation, pas un défaut. L'invariant porte sur le CODE exécuté.
-const sansCommentaires = (src) => src.replace(/^\s*\/\/.*$/gm, '');
 for (const champ of ['html_base64', 'file_base64']) {
   ok(`la trace ne publie pas ${champ}`, !sansCommentaires(trace).includes(champ));
 }
