@@ -615,7 +615,12 @@ async function en_ligne() {
     const http = { statusCode: r.status, headers: { 'mistral-correlation-id': r.headers.get('mistral-correlation-id') }, body: JSON.parse(await r.text()) };
     const sortie = await execCode(PDF, 'Normalize Mistral (Sync)', { json: http }, { 'Validate Input': v }, helpers);
     const json = JSON.parse(resoudre(nd(PDF, 'Respond (Sync)').parameters.responseBody, sortie));
-    return { premier_statut: r.status, correlation: http.headers['mistral-correlation-id'], json };
+    // ⚠️ n8n-workflows#623 — `sortie` (l'item du nœud de normalisation) et `json` (ce que
+    // l'appelant reçoit) ne sont PLUS la même chose : `Respond (Sync)` pose une enveloppe
+    // explicite et `_trace` n'en fait pas partie. Ce test lisait `json._trace` ; il lit
+    // désormais `sortie._trace`, parce que la trace vit sur l'item — c'est là qu'elle doit
+    // être vérifiée, et son absence de `json` est précisément ce que #623 a corrigé.
+    return { premier_statut: r.status, correlation: http.headers['mistral-correlation-id'], json, sortie };
   }
   const court = d => JSON.stringify(d, (k, v) => (typeof v === 'string' && v.length > 60 ? v.slice(0, 60) + '…' : v));
 
@@ -631,10 +636,16 @@ async function en_ligne() {
     [pb.tables[0] && pb.tables[0].id, /\[tbl-0\.html\]/.test(pb.markdown), /^<table>/.test((pb.blocks.find(x => x.block_type === 'table') || {}).table_html || ''), pb.blocks.some(x => /header|footer/.test(x.block_type))],
     ['tbl-0', true, true, false]);
   const c = await essai('sh23.pdf', { extract_header_footer: true });
-  console.log(`     p. 2-3 (${c.premier_statut}, ${c.correlation}) → relance : warnings ${JSON.stringify(c.json.data.warnings)}, usage ${JSON.stringify(c.json.meta.usage)}, ${JSON.stringify(c.json._trace.service_response.relance_page_par_page)}`);
+  console.log(`     p. 2-3 (${c.premier_statut}, ${c.correlation}) → relance : warnings ${JSON.stringify(c.json.data.warnings)}, usage ${JSON.stringify(c.json.meta.usage)}, ${JSON.stringify(c.sortie._trace.service_response.relance_page_par_page)}`);
   controle('en ligne — p. 2-3 : 500 puis relance, document rendu, PAGE_FAILED:2, 1 page facturée',
     [c.premier_statut, c.json.success, c.json.data.warnings, c.json.meta.usage.pages_processed, c.json.data.page_details[0].markdown.length > 100],
     [500, true, ['PAGE_FAILED:2'], 1, true]);
+  // #623, resserrement : la trace EXISTE sur l'item (sinon le diagnostic en base serait
+  // perdu) et elle ne sort PAS dans la réponse. Les deux moitiés comptent : vérifier la
+  // seule absence laisserait passer un `_trace` supprimé à la source.
+  controle('en ligne — `_trace` sur l\'item, JAMAIS dans la réponse',
+    [a, b, c].map(x => [typeof x.sortie._trace, '_trace' in x.json]),
+    [['object', false], ['object', false], ['object', false]]);
   controle('en ligne — clé absente des sorties', [a, b, c].some(x => JSON.stringify(x).includes(cle)), false);
   console.log(`     ${appels} appels Mistral`);
   fs.rmSync(tmp, { recursive: true, force: true });
