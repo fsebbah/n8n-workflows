@@ -248,9 +248,18 @@ async function principal() {
   await section('1. Forme RÉELLE des réponses appelées (nœuds des workflows appelés, exécutés)', () => {
     controle('pdf-ocr : validé, success, et AUCUN `text` au premier niveau',
       [ocrOk.valide, ocrOk.json.success, ocrOk.json.text === undefined], [true, true, true]);
-    controle('pdf-ocr : clés de premier niveau mesurées',
+    // ⚠️ RESSERRÉ après n8n-workflows#626 (fusionnée le 12/12). Ce contrôle fige le
+    // CONTRAT entre `MCP - PDF OCR` et ses appelants : il doit donc changer quand
+    // l'enveloppe change, et c'est précisément à ça qu'il sert. #626 a retiré de la
+    // RÉPONSE le diagnostic interne `_trace` (pile axios, chemins d'installation) ainsi
+    // que `file_url`, `user_id`, `guild_id` et `user_request`, que ni le MCP ni
+    // `RAG - Ingest` ne lisent. Ce qui compte pour #624 est inchangé et reste vérifié
+    // ci-dessous : le texte est dans `data.text` et nulle part ailleurs.
+    controle('pdf-ocr : clés de premier niveau mesurées (enveloppe #626)',
       Object.keys(ocrOk.json).sort(),
-      ['_trace', 'data', 'file_url', 'guild_id', 'meta', 'success', 'user_id', 'user_request']);
+      ['data', 'meta', 'success']);
+    controle('pdf-ocr : le diagnostic interne ne sort plus (#626)',
+      ['_trace', 'file_url', 'user_id', 'guild_id', 'user_request'].filter(k => k in ocrOk.json), []);
     controle('pdf-ocr : le texte est dans `data.text`, non vide',
       [typeof ocrOk.json.data.text, ocrOk.json.data.text.length > 100], ['string', true]);
 
