@@ -1,0 +1,480 @@
+#!/usr/bin/env node
+/**
+ * RAG - Ingest : l'extraction lisait le texte au mauvais niveau — n8n-workflows#624.
+ *
+ *     node scripts/test/test_624_ingestion_ocr_vide.js
+ *
+ * Le défaut d'origine
+ * -------------------
+ * `Extract Content`, chemin PDF scanné, lisait `ocr.text` au premier niveau de la réponse
+ * de `MCP - PDF OCR`, qui n'y met RIEN : son texte est dans `data.text`. `extractedText`
+ * valait donc la chaîne vide pour TOUT PDF scanné.
+ *
+ * Deux défauts de la MÊME nature, trouvés en vérifiant les quatre autres chemins — c'est
+ * la seule partie du travail qui pouvait les trouver, et la relecture de l'OCR seul les
+ * aurait laissés en place :
+ *   · `MCP - Transcriber` rend `transcript` / `data.transcript`, pas `transcription` ;
+ *     les DEUX lectures du chemin audio/vidéo valaient `undefined` ;
+ *   · `MCP - Speaker Identifier` met `transcript_full` DANS `data` ; la lecture au premier
+ *     niveau du chemin `meeting` valait `undefined`.
+ *
+ * Ce que ce test protège
+ * ----------------------
+ *  1. la FORME RÉELLE des cinq réponses, mesurée en exécutant les nœuds des workflows
+ *     appelés — jamais une forme recopiée à la main ;
+ *  2. un PDF scanné rend le texte réel, non vide, avec `char_count` cohérent, et
+ *     `Chunk Text` produit des tranches ;
+ *  3. une extraction à 0 caractère est REFUSÉE et NOMMÉE, sur l'OCR comme sur les autres
+ *     chemins, avec un `error_code` que `Prepare Callback Error` relit vraiment ;
+ *  4. les discriminants : on réinjecte chaque ancienne lecture dans le source extrait du
+ *     JSON et on vérifie que le contrôle correspondant TOMBE. Un contrôle qui ne
+ *     discrimine pas ne protège rien ;
+ *  5. un contrôle par chemin, contre la forme réelle de la réponse concernée ;
+ *  6. ce que la correction ne doit PAS avoir changé.
+ *
+ * Les réponses d'OCR sont de VRAIES réponses Mistral mesurées le 2026-09-17
+ * (scripts/test/fixtures/ocr_363/), repassées dans les nœuds de `MCP - PDF OCR`.
+ * Le test exécute le JavaScript extrait du JSON des workflows : c'est le code importé qui
+ * est testé, pas une copie.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const RACINE = path.resolve(__dirname, '..', '..');
+const FIX = path.join(__dirname, 'fixtures', 'ocr_363');
+function charger(fichier) {
+  const brut = fs.readFileSync(path.join(RACINE, 'workflows', fichier), 'utf8');
+  return { fichier, brut, w: JSON.parse(brut) };
+}
+const RAG = charger('RAG_-_Ingest_(RFC-099).json');
+const PDF = charger('MCP_-_PDF_OCR.json');
+const OFF = charger('MCP_-_Office_Extractor.json');
+const TRS = charger('MCP_-_Transcriber.json');
+const SPK = charger('MCP_-_Speaker_Identifier.json');
+const nd = (wf, nom) => wf.w.nodes.find(x => x.name === nom) || { parameters: {} };
+
+const echecs = [];
+let total = 0;
+function controle(libelle, obtenu, attendu) {
+  total++;
+  const ok = JSON.stringify(obtenu) === JSON.stringify(attendu);
+  const vu = JSON.stringify(obtenu);
+  console.log(`  ${ok ? '✅' : '❌'} ${libelle.padEnd(78)} ${vu && vu.length > 40 ? vu.slice(0, 40) + '…' : vu}`
+    + (ok ? '' : `  (attendu ${JSON.stringify(attendu)})`));
+  if (!ok) echecs.push(libelle);
+}
+async function section(titre, fn) {
+  console.log(`\n${titre}`);
+  try { await fn(); } catch (e) { total++; echecs.push(titre); console.log(`  ❌ la section a levé : ${e.stack}`); }
+}
+
+/**
+ * Un Code node dans un bac à sable proche de n8n : ni require, ni process ; `this.helpers`
+ * fourni ; `$('nom')` rend `prev[nom]` par `.first()`, `.all()` ET `.item` — les trois
+ * formes servent dans les nœuds rejoués ici. `source` permet de réinjecter une ANCIENNE
+ * version du code (les discriminants) sans jamais toucher au fichier.
+ */
+async function execCode(wf, nom, item, prev = {}, helpers = null, source = null) {
+  const src = source !== null ? source : nd(wf, nom).parameters.jsCode;
+  if (typeof src !== 'string') return { erreur: `nœud ${nom} absent` };
+  const items = [item];
+  try {
+    const fn = vm.runInNewContext(`(async function(){${src}\n})`, {
+      $input: { first: () => items[0], all: () => items },
+      $: n => ({ first: () => ({ json: prev[n] }), all: () => [{ json: prev[n] }], item: { json: prev[n] } }),
+      Buffer,
+      JSON, Date, Math, String, Number, Object, Array, RegExp, Error,
+    }, { timeout: 5000 });
+    const h = helpers || { httpRequest: async () => { throw new Error('helpers.httpRequest appele sans etre attendu') } };
+    const r = await fn.call({ helpers: h });
+    const item = Array.isArray(r) ? r[0] : r;
+    // n8n déballe l'item : les nœuds de ce dépôt rendent indifféremment
+    // `{ … }`, `[{ … }]` ou `[{ json: { … } }]`, et le nœud suivant ne voit que
+    // le contenu de `json`. Sans ce déballage, la moitié des réponses rejouées
+    // ici arriveraient enveloppées — et le test exercerait une forme que la
+    // production ne produit jamais.
+    return (item && typeof item === 'object' && item.json !== undefined) ? item.json : item;
+  } catch (e) {
+    return { erreur: `${nom} a leve ${e.message}`, message: e.message };
+  }
+}
+
+/** Résout un paramètre comme n8n : expression seulement s'il commence par « = ». */
+function resoudre(valeur, json, prev = {}) {
+  if (typeof valeur !== 'string' || !valeur.startsWith('=')) return valeur;
+  const evaluer = expr => vm.runInNewContext(`(${expr})`, { $json: json, $: n => ({ first: () => ({ json: prev[n] }) }), JSON });
+  const seul = valeur.match(/^=\{\{([\s\S]*)\}\}$/);
+  if (seul && !seul[1].includes('}}')) return evaluer(seul[1]);
+  return valeur.slice(1).replace(/\{\{([\s\S]*?)\}\}/g, (_, expr) => {
+    const v = evaluer(expr);
+    return typeof v === 'string' ? v : String(JSON.stringify(v));
+  });
+}
+
+/**
+ * ⚠️ n8n ne transmet d'une erreur levée dans un Code node que ce qui suit le DERNIER
+ * « : », suffixé de « [line N] » (mesuré, n8n-workflows#493). On simule la troncature
+ * AVANT de donner l'erreur à `Prepare Callback Error` : sans elle, le test prouverait que
+ * le code est relu dans un message que la production ne reçoit jamais sous cette forme.
+ */
+const tronquerCommeN8n = (msg) => {
+  const s = String(msg || '');
+  const i = s.lastIndexOf(':');
+  return (i === -1 ? s : s.slice(i + 1)).trim() + ' [line 42]';
+};
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Les CINQ réponses, produites en exécutant les nœuds des workflows appelés.
+// ═══════════════════════════════════════════════════════════════════════════
+const fixture = nom => JSON.parse(fs.readFileSync(path.join(FIX, nom), 'utf8'));
+
+/** `MCP - PDF OCR`, chemin synchrone, sur une vraie réponse Mistral. */
+async function reponseOcr(nomFixture) {
+  const f = fixture(nomFixture);
+  const body = {
+    provider: 'mistral',
+    file_url: 'https://f003.backblazeb2.test/file/azy-ocr/t1/scan.pdf?Authorization=SIGNATURE',
+    mistral_api_key: 'mk-test-624-CLE-SECRETE-0123456789',
+    user_id: 'rag-ingest', guild_id: 'rag', user_request: 'RAG ingestion extraction',
+  };
+  const v = await execCode(PDF, 'Validate Input', { json: { body, headers: {}, query: {} } });
+  const http = { statusCode: f.mesure.statut_http, statusMessage: '', headers: { 'content-type': 'application/json' }, body: JSON.parse(JSON.stringify(f.reponse)) };
+  const sortie = await execCode(PDF, 'Normalize Mistral (Sync)', { json: http }, { 'Validate Input': v });
+  const rep = nd(PDF, 'Respond (Sync)').parameters;
+  return { valide: v.valid, json: JSON.parse(resoudre(rep.responseBody, sortie)) };
+}
+
+/** `MCP - Office Extractor` : `Format Response` puis `Build Assets`, sur du XHTML Tika. */
+async function reponseOffice(xhtml) {
+  const fr = await execCode(OFF, 'Format Response', { json: { data: xhtml } });
+  const ba = await execCode(OFF, 'Build Assets', { json: fr }, { 'Format Response': fr });
+  const rep = nd(OFF, 'Respond').parameters;
+  return JSON.parse(resoudre(rep.responseBody, ba));
+}
+const XHTML_TIKA = '<html><body><div class="page"><p>Rapport trimestriel — chiffres consolidés.</p>'
+  + '<p>Le chiffre d\'affaires progresse de 12 %, porté par l\'Europe du Sud.</p></div></body></html>';
+
+/** `MCP - Transcriber` : `Validate Input` puis `Format Response` sur une réponse Gemini. */
+async function reponseTranscription(texte) {
+  const body = {
+    video_url: 'https://www.youtube.test/watch?v=abc', operation: 'transcribe', language: 'fr',
+    api_key: 'AIza-test-624', user_id: 'rag-ingest', guild_id: 'rag',
+  };
+  const v = await execCode(TRS, 'Validate Input', { json: { body, headers: {}, query: {} } });
+  const http = {
+    statusCode: 200, headers: {},
+    body: {
+      candidates: [{ content: { parts: [{ text: texte }] }, finishReason: 'STOP' }],
+      modelVersion: 'gemini-3.6-flash',
+      usageMetadata: { promptTokenCount: 1676, candidatesTokenCount: 120, totalTokenCount: 1796 },
+    },
+  };
+  const fr = await execCode(TRS, 'Format Response', { json: http }, { 'Validate Input': v });
+  const rep = nd(TRS, 'Respond').parameters;
+  return { valide: v.valide, erreurs: v.erreurs || null, json: JSON.parse(resoudre(rep.responseBody, fr)) };
+}
+
+/** `MCP - Speaker Identifier` : `Format Response` sur un transcript AssemblyAI. */
+async function reponseDiarisation(utterances) {
+  const transcript = { id: 'tr-624', audio_duration: 61, language_code: 'fr', utterances };
+  const amont = { options: {}, startTime: Date.now() - 1200, user_id: 'rag-ingest', guild_id: 'rag', user_request: 'RAG ingestion extraction' };
+  const fr = await execCode(SPK, 'Format Response', { json: transcript }, { 'Store Transcript ID': amont });
+  const rep = nd(SPK, 'Respond Success').parameters;
+  return JSON.parse(resoudre(rep.responseBody, fr));
+}
+const UTTERANCES = [
+  { speaker: 'speaker_a', text: 'On ouvre la seance sur le budget 2027.', start: 0, end: 4200, confidence: 0.94 },
+  { speaker: 'speaker_b', text: 'Je propose de commencer par les investissements.', start: 4300, end: 9100, confidence: 0.91 },
+];
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Rejeu de `Extract Content` : un faux réseau qui rend les réponses ci-dessus.
+// ═══════════════════════════════════════════════════════════════════════════
+const CONTEXTE = {
+  source_id: 'src-624', tenant_id: 't1', scope_id: 'sc1',
+  file_url: 'https://f003.backblazeb2.test/file/azy-ocr/t1/scan.pdf?Authorization=SIGNATURE',
+  url: null, mistral_api_key: 'mk-test-624-CLE-SECRETE-0123456789',
+  assemblyai_api_key: 'aai-test-624', callback_urls: { complete: 'https://chat.api.test/c', error: 'https://chat.api.test/e' },
+  start_time: Date.now(),
+};
+
+/**
+ * @param reponses  { 'pdf-ocr': …, 'office-extractor': …, … } ; une fonction reçoit le corps.
+ * @param brut      ce que rend le GET du chemin texte brut.
+ */
+function fauxReseau(reponses, brut) {
+  const appels = [];
+  return {
+    appels,
+    helpers: {
+      httpRequest: async opts => {
+        appels.push({ method: opts.method, url: opts.url, body: opts.body });
+        if (opts.method === 'GET') return brut;
+        const chemin = String(opts.url).split('/webhook/')[1];
+        if (!(chemin in reponses)) throw new Error('ECONNREFUSED ' + chemin);
+        const r = reponses[chemin];
+        const corps = typeof r === 'function' ? r(opts.body) : r;
+        return { statusCode: 200, headers: {}, body: JSON.parse(JSON.stringify(corps)) };
+      },
+    },
+  };
+}
+
+async function extraire(fileType, reponses, brut = '', ctx = CONTEXTE, source = null) {
+  const res = fauxReseau(reponses, brut);
+  const amont = { context: { ...ctx, file_type: fileType } };
+  const sortie = await execCode(RAG, 'Extract Content', { json: amont },
+    { 'Prepare Callback Start': amont }, res.helpers, source);
+  return { sortie, appels: res.appels };
+}
+
+/** Le code du nœud, avec UN remplacement — pour réinjecter une ancienne lecture. */
+function sourceAvec(ancien, nouveau) {
+  const src = nd(RAG, 'Extract Content').parameters.jsCode;
+  if (src.indexOf(ancien) === -1) throw new Error('motif introuvable pour le discriminant — ' + ancien);
+  return src.replace(ancien, nouveau);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+async function principal() {
+  const ocrOk = await reponseOcr('mistral_shoftim_p2_entetes.json');
+  const offOk = await reponseOffice(XHTML_TIKA);
+  const trOk = await reponseTranscription('[00:00] On demarre la revue de projet.\n[00:12] Le lot deux est livre.');
+  const spOk = await reponseDiarisation(UTTERANCES);
+
+  await section('1. Forme RÉELLE des réponses appelées (nœuds des workflows appelés, exécutés)', () => {
+    controle('pdf-ocr : validé, success, et AUCUN `text` au premier niveau',
+      [ocrOk.valide, ocrOk.json.success, ocrOk.json.text === undefined], [true, true, true]);
+    controle('pdf-ocr : clés de premier niveau mesurées',
+      Object.keys(ocrOk.json).sort(),
+      ['_trace', 'data', 'file_url', 'guild_id', 'meta', 'success', 'user_id', 'user_request']);
+    controle('pdf-ocr : le texte est dans `data.text`, non vide',
+      [typeof ocrOk.json.data.text, ocrOk.json.data.text.length > 100], ['string', true]);
+
+    controle('office-extractor : `text` au PREMIER NIVEAU, non vide (chemin déjà juste)',
+      [typeof offOk.text, offOk.text.length > 20, offOk.data === undefined], ['string', true, true]);
+
+    controle('video-transcription : corps accepté par son Validate Input', trOk.valide, true);
+    controle('video-transcription : le champ est `transcript`, PAS `transcription`',
+      [typeof trOk.json.transcript, typeof trOk.json.data.transcript,
+        trOk.json.transcription === undefined, trOk.json.data.transcription === undefined],
+      ['string', 'string', true, true]);
+
+    controle('speaker-identifier : `transcript_full` est DANS `data`, pas au premier niveau',
+      [typeof spOk.data.transcript_full, spOk.transcript_full === undefined], ['string', true]);
+  });
+
+  await section('2. PDF scanné : le texte réel arrive, et il est découpé', async () => {
+    // Texte natif de 0 caractère → la branche OCR est bien celle qui est prise.
+    const { sortie, appels } = await extraire('pdf', {
+      'office-extractor': { success: true, text: '', char_count: 0 },
+      'pdf-ocr': ocrOk.json,
+    });
+    const attenduLen = ocrOk.json.data.text.length;
+    controle('les deux webhooks sont appelés, dans l\'ordre (Tika puis OCR)',
+      appels.filter(a => a.method === 'POST').map(a => String(a.url).split('/webhook/')[1]),
+      ['office-extractor', 'pdf-ocr']);
+    controle('la clé Mistral part dans le corps de pdf-ocr',
+      appels[1].body.mistral_api_key, CONTEXTE.mistral_api_key);
+    controle('méthode = mistral_ocr, extraction_success vrai', [sortie.extraction_method, sortie.extraction_success], ['mistral_ocr', true]);
+    controle(`char_count = longueur du texte RÉEL (${attenduLen})`, sortie.char_count, attenduLen);
+    controle('extracted_text identique au `data.text` de pdf-ocr', sortie.extracted_text === ocrOk.json.data.text, true);
+    controle('char_count et file_size_bytes cohérents avec extracted_text',
+      [sortie.char_count, sortie.file_size_bytes], [sortie.extracted_text.length, sortie.extracted_text.length]);
+
+    const chunk = await execCode(RAG, 'Chunk Text', { json: sortie }, { 'Extract Content': sortie });
+    controle('Chunk Text produit au moins une tranche, et pas zéro',
+      [chunk.chunk_count > 0, chunk.chunk_count === chunk.chunks.length], [true, true]);
+    controle('aucune tranche vide', chunk.chunks.filter(c => c.char_count === 0).length, 0);
+  });
+
+  await section('3. Une extraction à 0 caractère est REFUSÉE et NOMMÉE', async () => {
+    // (a) OCR : réponse `success: true` dont le texte est vide.
+    const ocrVide = JSON.parse(JSON.stringify(ocrOk.json));
+    ocrVide.data.text = '';
+    const a = await extraire('pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': ocrVide });
+    controle('OCR vide : le nœud LÈVE (sortie d\'erreur), il ne rend pas d\'item',
+      [typeof a.sortie.erreur, a.sortie.extraction_success === undefined], ['string', true]);
+    controle('OCR vide : le code `n8n_extraction_failed` est EN TÊTE du message',
+      /^n8n_extraction_failed /.test(a.sortie.message), true);
+    controle('OCR vide : le motif nomme la méthode, les champs lus et les clés reçues',
+      [/mistral_ocr/.test(a.sortie.message), /data\.text/.test(a.sortie.message), /meta/.test(a.sortie.message)],
+      [true, true, true]);
+    controle('OCR vide : AUCUN deux-points dans le message levé (sinon n8n le tronque)',
+      a.sortie.message.indexOf(':'), -1);
+    controle('OCR vide : ni l\'URL signée, ni l\'hôte interne, ni le port ne fuient',
+      [/backblaze/.test(a.sortie.message), /localhost/.test(a.sortie.message), /5678/.test(a.sortie.message)],
+      [false, false, false]);
+
+    // (b) un AUTRE chemin : bureautique, texte vide au premier niveau.
+    const b = await extraire('docx', { 'office-extractor': { success: true, text: '   \n ', char_count: 0 } });
+    controle('docx vide : LÈVE aussi, avec le même code et la méthode tika nommée',
+      [/^n8n_extraction_failed /.test(b.sortie.message), /tika/.test(b.sortie.message)], [true, true]);
+
+    // (c) un TROISIÈME chemin : texte brut téléchargé vide.
+    const c = await extraire('txt', {}, '');
+    controle('txt vide : LÈVE, et le motif dit que 0 octet a été reçu',
+      [/^n8n_extraction_failed /.test(c.sortie.message), /octets recus 0/.test(c.sortie.message)], [true, true]);
+
+    // (d) le code survit à la troncature de n8n ET est relu par Prepare Callback Error.
+    const tronque = tronquerCommeN8n(a.sortie.message);
+    controle('le message survit à la troncature de n8n (rien à couper)',
+      tronque, a.sortie.message + ' [line 42]');
+    const amontVal = { callback_urls: CONTEXTE.callback_urls, source_id: CONTEXTE.source_id, tenant_id: 't1' };
+    const rappel = await execCode(RAG, 'Prepare Callback Error',
+      { json: { error: { message: tronque } } }, { 'Validate Payload': amontVal });
+    controle('Prepare Callback Error en fait `error_code: n8n_extraction_failed`, stage process',
+      [rappel.body.error_code, rappel.body.stage], ['n8n_extraction_failed', 'process']);
+    controle('le « [line N] » de n8n est retiré du message envoyé à chat.api',
+      /\[line \d+\]/.test(rappel.body.error_message), false);
+  });
+
+  await section('4. Les discriminants : chaque ancienne lecture réinjectée fait TOMBER son contrôle', async () => {
+    // (1) Le défaut de l'issue : `ocr.text` au premier niveau.
+    const vieilOcr = sourceAvec(
+      "extractedText = lireTexte(ocr, ...vuOcr).texte;",
+      "extractedText = ocr.text || '';");
+    const o = await extraire('pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': ocrOk.json }, '', CONTEXTE, vieilOcr);
+    controle('ANCIEN `ocr.text || \'\'` → plus aucun item rendu, donc char_count mesurable NUL',
+      [o.sortie.extraction_success === undefined, typeof o.sortie.erreur], [true, 'string']);
+    // Et sans le refus, le même code rendait `extraction_success: true` avec 0 caractère :
+    // c'est exactement la combinaison que l'issue décrit, reproduite ici.
+    const vieuxTout = sourceAvec(
+      "extractedText = lireTexte(ocr, ...vuOcr).texte;",
+      "extractedText = ocr.text || '';")
+      .replace(/if \(!extractedText \|\| extractedText\.trim\(\)\.length === 0\) \{[\s\S]*?\n\}\n/, '')
+      .replace('extraction_success: extractedText.length > 0,', 'extraction_success: true,');
+    const vt = await extraire('pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': ocrOk.json }, '', CONTEXTE, vieuxTout);
+    controle('ANCIEN code SANS refus → `extraction_success: true` avec `char_count: 0`',
+      [vt.sortie.extraction_success, vt.sortie.char_count], [true, 0]);
+    const chunkVide = await execCode(RAG, 'Chunk Text', { json: vt.sortie }, { 'Extract Content': vt.sortie });
+    controle('… et Chunk Text produisait ZÉRO tranche, sans que rien ne le signale', chunkVide.chunk_count, 0);
+
+    // (2) Transcription : l'ancienne double lecture sur `transcription`.
+    const vieilTr = sourceAvec(
+      "extractedText = lireTexte(tr, ...vuTr).texte;",
+      "extractedText = (tr.data && tr.data.transcription) || tr.transcription || '';");
+    const t = await extraire('mp4', { 'video-transcription': trOk.json }, '', CONTEXTE, vieilTr);
+    controle('ANCIEN `tr.data.transcription || tr.transcription` → 0 caractère, le nœud lève',
+      [t.sortie.extraction_success === undefined, /^n8n_extraction_failed /.test(t.sortie.message)], [true, true]);
+
+    // (3) Diarisation : l'ancienne lecture au premier niveau.
+    const vieilSp = sourceAvec(
+      "extractedText = lireTexte(sp, ...vuSp).texte;",
+      "extractedText = sp.transcript_full || '';");
+    const s = await extraire('meeting', { 'speaker-identifier': spOk }, '', CONTEXTE, vieilSp);
+    controle('ANCIEN `sp.transcript_full` → 0 caractère, le nœud lève',
+      [s.sortie.extraction_success === undefined, /^n8n_extraction_failed /.test(s.sortie.message)], [true, true]);
+
+    // (4) Le code en tête : sans lui, `Prepare Callback Error` retombe sur le code générique.
+    const amontVal = { callback_urls: CONTEXTE.callback_urls, source_id: CONTEXTE.source_id, tenant_id: 't1' };
+    const generique = await execCode(RAG, 'Prepare Callback Error',
+      { json: { error: { message: tronquerCommeN8n('Extraction resulted in empty content') } } },
+      { 'Validate Payload': amontVal });
+    controle('ANCIEN message sans code en tête → `n8n_processing_failed` chez chat.api',
+      generique.body.error_code, 'n8n_processing_failed');
+  });
+
+  await section('5. Les CINQ chemins, un par un, contre la forme réelle de leur réponse', async () => {
+    const pdfNatif = await extraire('pdf', { 'office-extractor': offOk });
+    controle('① pdf natif  — `off.text` (premier niveau) → tika_pdf_native, texte réel',
+      [pdfNatif.sortie.extraction_method, pdfNatif.sortie.char_count === offOk.text.trim().length,
+        pdfNatif.sortie.extraction_success],
+      ['tika_pdf_native', true, true]);
+
+    const pdfScan = await extraire('pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': ocrOk.json });
+    controle('② pdf scanné — `ocr.data.text` → mistral_ocr, texte réel (CORRIGÉ)',
+      [pdfScan.sortie.extraction_method, pdfScan.sortie.char_count, pdfScan.sortie.extraction_success],
+      ['mistral_ocr', ocrOk.json.data.text.length, true]);
+
+    const audio = await extraire('mp4', { 'video-transcription': trOk.json });
+    controle('③ audio/vidéo — `tr.data.transcript` → gemini_transcription, texte réel (CORRIGÉ)',
+      [audio.sortie.extraction_method, audio.sortie.char_count, audio.sortie.extracted_text === trOk.json.transcript],
+      ['gemini_transcription', trOk.json.transcript.length, true]);
+
+    const reunion = await extraire('meeting', { 'speaker-identifier': spOk });
+    controle('④ meeting    — `sp.data.transcript_full` → assemblyai_diarization (CORRIGÉ)',
+      [reunion.sortie.extraction_method, reunion.sortie.char_count,
+        reunion.sortie.extracted_text === spOk.data.transcript_full],
+      ['assemblyai_diarization', spOk.data.transcript_full.length, true]);
+    controle('④ les étiquettes de locuteur sont bien dans le texte ingéré',
+      /Speaker A/.test(reunion.sortie.extracted_text), true);
+
+    const txt = await extraire('txt', {}, 'Contenu brut telecharge, deux phrases. Et la seconde.');
+    controle('⑤ texte brut — corps du GET → raw_text, aucun webhook appelé',
+      [txt.sortie.extraction_method, txt.sortie.char_count,
+        txt.appels.filter(a => a.method === 'POST').length],
+      ['raw_text', 'Contenu brut telecharge, deux phrases. Et la seconde.'.length, 0]);
+
+    // Un `success: false` reste refusé sur chaque chemin, avec le code en tête.
+    for (const [type, reps] of [
+      ['pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': { success: false, error: { message: 'cle refusee' } } }],
+      ['mp4', { 'video-transcription': { success: false, statut: 400, error: { message: 'api_key requise' } } }],
+      ['meeting', { 'speaker-identifier': { success: false, error: { message: 'audio illisible' } } }],
+      ['docx', { 'office-extractor': { success: false, error: { message: 'tika hors service' } } }],
+    ]) {
+      const r = await extraire(type, reps);
+      controle(`refus amont sur « ${type} » → code en tête, aucun deux-points`,
+        [/^n8n_extraction_failed /.test(r.sortie.message || ''), (r.sortie.message || ':').indexOf(':')],
+        [true, -1]);
+    }
+
+    const inconnu = await extraire('cbz', {});
+    controle('type non implémenté → refus nommé, code en tête',
+      [/^n8n_extraction_failed /.test(inconnu.sortie.message), /cbz/.test(inconnu.sortie.message)], [true, true]);
+  });
+
+  await section('6. Ce que la correction ne doit PAS avoir changé', async () => {
+    const W = RAG.w;
+    controle('JSON indenté à 2 espaces, UTF-8 non échappé',
+      [RAG.brut.startsWith('{\n  "name"'), /\\u00e9/.test(RAG.brut)], [true, false]);
+    controle('aucune clé activeVersion (copie périmée du câblage)',
+      [Object.keys(W).includes('activeVersion'), W.nodes.filter(n => 'activeVersion' in n).length], [false, 0]);
+    controle('noms et ids de nœuds uniques',
+      [new Set(W.nodes.map(n => n.name)).size, new Set(W.nodes.map(n => n.id)).size],
+      [W.nodes.length, W.nodes.length]);
+    const noms = new Set(W.nodes.map(n => n.name));
+    const orphelins = Object.entries(W.connections).flatMap(([src, c]) => [src, ...(c.main || []).flat().map(x => x.node)]).filter(n => !noms.has(n));
+    controle('connexions vers des nœuds existants', [...new Set(orphelins)], []);
+    controle('chemin du webhook d\'entrée inchangé', nd(RAG, 'Webhook').parameters.path, 'rag-ingest');
+    controle('Extract Content : onError continueErrorOutput, sortie 1 vers Prepare Callback Error',
+      [nd(RAG, 'Extract Content').onError, W.connections['Extract Content'].main[1].map(x => x.node)],
+      ['continueErrorOutput', ['Prepare Callback Error']]);
+    const src = nd(RAG, 'Extract Content').parameters.jsCode;
+    controle('ni require ni process, et le corps de fonction async compile',
+      [/\brequire\s*\(/.test(src.replace(/\/\/[^\n]*/g, '')), /\bprocess\s*\./.test(src.replace(/\/\/[^\n]*/g, '')),
+        (() => { try { new vm.Script(`(async function(){${src}\n})`); return true; } catch (e) { return e.message; } })()],
+      [false, false, true]);
+    controle('`extraction_success` n\'est plus un littéral `true`',
+      [/extraction_success:\s*true/.test(src), /extraction_success:\s*extractedText\.length > 0/.test(src)], [false, true]);
+    controle('le repli `|| ocr.text` est conservé (n8n-workflows#623 peut changer l\'enveloppe)',
+      /vuOcr = \['data\.text', 'text'\]/.test(src), true);
+    // ⚠️ Commentaires retirés avant de chercher le bucket : le littéral de
+    // production RETIRÉ par un correctif antérieur est encore CITÉ dans un
+    // commentaire qui explique pourquoi il n'est plus là. Chercher dans la
+    // source brute, c'est attraper sa propre documentation (vu 5 fois sur ce
+    // dépôt) ; le contrôle passerait au rouge sans qu'aucun appel ne change.
+    const srcSansCommentaires = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    controle('l\'URL signée prime toujours sur `url`, et aucun bucket codé en dur',
+      [/const fileUrlSignee = ctx\.file_url \|\| null;/.test(src), /backblazeb2\.com/.test(srcSansCommentaires)],
+      [true, false]);
+    controle('`n8n_extraction_failed` est bien dans l\'allow-list de Prepare Callback Error',
+      /n8n_extraction_failed/.test(nd(RAG, 'Prepare Callback Error').parameters.jsCode), true);
+    // Sans source_id ni success : le schéma de chat.api les interdit (mesuré).
+    const amontVal = { callback_urls: CONTEXTE.callback_urls, source_id: CONTEXTE.source_id, tenant_id: 't1' };
+    const rappel = await execCode(RAG, 'Prepare Callback Error',
+      { json: { error: { message: 'n8n_extraction_failed — extraction mistral_ocr sans aucun texte [line 9]' } } },
+      { 'Validate Payload': amontVal });
+    controle('le rappel d\'erreur garde le schéma de chat.api (pas de success ni source_id)',
+      Object.keys(rappel.body).sort(), ['error_code', 'error_message', 'stage']);
+  });
+}
+
+principal().then(() => {
+  console.log(`\n${echecs.length === 0 ? '✅' : '❌'} ${total - echecs.length}/${total} contrôles passent`);
+  if (echecs.length) { console.log('\nÉchecs :'); echecs.forEach(e => console.log('  · ' + e)); }
+  process.exit(echecs.length ? 1 : 0);
+});
