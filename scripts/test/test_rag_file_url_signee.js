@@ -101,13 +101,22 @@ function valider(body) {
  * l'URL réellement appelée et les options, ce qui est le seul moyen de prouver
  * la PRIORITÉ (et non la simple présence d'une lecture).
  */
-function extraire(ctx) {
+function extraire(ctx, reponses) {
   const n = noeud('Extract Content');
   const appels = [];
   const item = { json: { context: ctx } };
   const faux = { first: () => item, all: () => [item], item: item };
   const self = { helpers: { httpRequest: async (opts) => {
     appels.push(opts);
+    // ⚠️ RESSERRÉ (n8n-workflows#624). Ce faux réseau rendait la MÊME chaîne
+    // `'contenu du fichier'` à tous les appels, y compris aux webhooks MCP, qui
+    // répondent en JSON. Aucun chemin autre que txt/md ne pouvait donc aboutir,
+    // et le bloc 7 se rabattait sur un grep du source. `reponses` permet de
+    // rendre la forme RÉELLE d'un webhook donné et de faire tourner son chemin.
+    if (reponses && opts.method !== 'GET') {
+      const chemin = String(opts.url).split('/webhook/')[1];
+      if (chemin in reponses) return { statusCode: 200, headers: {}, body: reponses[chemin] };
+    }
     return 'contenu du fichier';
   } } };
   const f = new Function('$input', '$', '$env', 'Buffer',
@@ -207,13 +216,55 @@ console.log('\n6. NON-RÉGRESSION — une source de type LIEN marche toujours');
 
 console.log('\n7. NON-RÉGRESSION — les autres types reçoivent la même URL');
 {
-  // pdf/office/audio passent par des webhooks MCP avec `file_url`/`video_url` :
-  // ils doivent recevoir l'URL SIGNÉE, pas le littéral.
-  const c = noeud('Extract Content').parameters.jsCode;
-  for (const motif of ['office-extractor', 'pdf-ocr', 'video-transcription'])
-    ok(`le chemin « ${motif} » existe toujours`, c.indexOf(motif) !== -1);
-  ok('et tous passent par la variable fileUrl unique',
-     (c.match(/file_url: fileUrl|video_url: fileUrl|data: fileUrl/g) || []).length >= 3);
+  // ⚠️ CE BLOC A ÉTÉ RESSERRÉ (n8n-workflows#624). Il cherchait les noms de
+  // webhook DANS LE SOURCE du nœud (`c.indexOf('pdf-ocr')`) et comptait les
+  // occurrences de `file_url: fileUrl`. Un grep de source passe au vert quelle
+  // que soit la valeur réellement envoyée — et il est passé au vert pendant
+  // toute la durée de vie de #624, où le chemin PDF scanné ne rendait rien.
+  // On EXÉCUTE donc chaque chemin, avec la forme RÉELLE de la réponse du
+  // webhook concerné, et on relève l'URL dans le corps CAPTURÉ.
+  const corpsDe = (r, chemin) => (r.appels.filter(
+    (a) => String(a.url).indexOf('/webhook/' + chemin) !== -1)[0] || {}).body || {};
+
+  // pdf scanné : Tika rend un texte trop court (< 100 car.) → bascule sur l'OCR.
+  const rPdf = await extraire({ file_type: 'pdf', file_url: SIGNEE,
+    mistral_api_key: 'mk-essai-file-url' }, {
+    'office-extractor': { success: true, text: '' },
+    'pdf-ocr': { success: true, data: { text: 'Texte OCR mesure, assez long pour etre ingere tel quel.' } },
+  });
+  egal('pdf scanné : office-extractor reçoit l’URL SIGNÉE', corpsDe(rPdf, 'office-extractor').file_url, SIGNEE);
+  egal('pdf scanné : pdf-ocr reçoit l’URL SIGNÉE', corpsDe(rPdf, 'pdf-ocr').file_url, SIGNEE);
+  ok('pdf scanné : le chemin ABOUTIT, texte non vide',
+     (rPdf.sortie || {}).char_count > 0, `levé : ${rPdf.leve} / sortie = ${JSON.stringify(rPdf.sortie)}`);
+
+  // bureautique : un seul appel, `text` au premier niveau (forme mesurée).
+  const rOff = await extraire({ file_type: 'docx', file_url: SIGNEE }, {
+    'office-extractor': { success: true, text: 'Contenu bureautique restitue par Tika.' },
+  });
+  egal('docx : office-extractor reçoit l’URL SIGNÉE', corpsDe(rOff, 'office-extractor').file_url, SIGNEE);
+  ok('docx : le chemin ABOUTIT', (rOff.sortie || {}).char_count > 0, `levé : ${rOff.leve}`);
+
+  // audio/vidéo : le champ est `video_url`, et la réponse porte `transcript`.
+  const rAud = await extraire({ file_type: 'mp4', file_url: SIGNEE }, {
+    'video-transcription': { success: true, transcript: 'Transcription mesuree.', data: { transcript: 'Transcription mesuree.' } },
+  });
+  egal('mp4 : video-transcription reçoit l’URL SIGNÉE dans `video_url`',
+       corpsDe(rAud, 'video-transcription').video_url, SIGNEE);
+  ok('mp4 : le chemin ABOUTIT', (rAud.sortie || {}).char_count > 0, `levé : ${rAud.leve}`);
+
+  // réunion : le champ est `data`, et le texte est dans `data.transcript_full`.
+  const rMeet = await extraire({ file_type: 'meeting', file_url: SIGNEE,
+    assemblyai_api_key: 'aai-essai' }, {
+    'speaker-identifier': { success: true, data: { transcript_full: 'Speaker A Bonjour.' } },
+  });
+  egal('meeting : speaker-identifier reçoit l’URL SIGNÉE dans `data`',
+       corpsDe(rMeet, 'speaker-identifier').data, SIGNEE);
+  ok('meeting : le chemin ABOUTIT', (rMeet.sortie || {}).char_count > 0, `levé : ${rMeet.leve}`);
+
+  // Et aucun de ces appels ne porte d'en-tête d'autorisation (bloc 5 étendu).
+  const tous = [].concat(rPdf.appels, rOff.appels, rAud.appels, rMeet.appels);
+  egal('aucun appel de ces chemins ne porte d’en-tête Authorization',
+       tous.filter((a) => Object.keys(a.headers || {}).some((k) => /^authorization$/i.test(k))).length, 0);
 }
 
 console.log(`\n${reussis} contrôles réussis, ${echoues} échoués`);
