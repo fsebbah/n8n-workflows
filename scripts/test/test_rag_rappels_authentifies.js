@@ -219,10 +219,20 @@ console.log('\n3. ⚠️ fullResponse AJOUTÉ, neverError PRÉSERVÉ');
       ok('⚠️ Extract Content ne lit ni $json ni $input',
          !/\$json|\$input/.test(c),
          'il lirait la réponse du rappel, dont la forme change');
-      ok('il ne lit que Prepare Callback Start',
-         JSON.stringify([...new Set((c.match(/\$\('([^']+)'\)/g) || [])
-           .map((m) => m.slice(3, -2)))]) === JSON.stringify(['Prepare Callback Start']),
-         `référence ${JSON.stringify([...new Set((c.match(/\$\('([^']+)'\)/g) || []))])}`);
+      // ⚠️ RESSERRÉ (#630) : le contrôle exigeait la liste EXACTE
+      // `['Prepare Callback Start']`. Ce n'était pas l'invariant — l'invariant est
+      // que le nœud ne lise AUCUNE source dont la forme dépend du rappel de
+      // progression. `Verify HMAC` a été ajouté pour relire la clé Google dans le
+      // corps du webhook au dernier moment : sa sortie est stable et antérieure au
+      // rappel, donc licite. On vérifie donc l'appartenance à une liste blanche
+      // justifiée, et surtout qu'aucun nœud de rappel n'y figure.
+      const lus = [...new Set((c.match(/\$\('([^']+)'\)/g) || []).map((m) => m.slice(3, -2)))].sort();
+      const AUTORISES = ['Prepare Callback Start', 'Verify HMAC'];
+      ok('il ne lit que des sources stables et antérieures au rappel',
+         lus.every((n) => AUTORISES.includes(n)),
+         `référence ${JSON.stringify(lus)}`);
+      ok('⚠️ aucune lecture de la sortie d\'un nœud de rappel',
+         !lus.some((n) => /^Callback /.test(n)), `référence ${JSON.stringify(lus)}`);
     }
     // Les trois autres rappels sont terminaux : personne ne lit leur sortie.
     for (const nom of ['Callback Complete', 'Callback Error', 'Callback Refus']) {

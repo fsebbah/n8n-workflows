@@ -223,11 +223,17 @@ function fauxReseau(reponses, brut) {
   };
 }
 
-async function extraire(fileType, reponses, brut = '', ctx = CONTEXTE, source = null) {
+async function extraire(fileType, reponses, brut = '', ctx = CONTEXTE, source = null, corpsWebhook) {
   const res = fauxReseau(reponses, brut);
   const amont = { context: { ...ctx, file_type: fileType } };
+  // ⚠️ #630 : la clé Google du chemin audio/vidéo est relue dans le CORPS du
+  // webhook (`Validate Payload` ne la retourne pas, pour ne pas la recopier dans
+  // les données d'exécution). Sans ce nœud dans le bac à sable, `Extract Content`
+  // lève — et c'est bien ce qui doit arriver en production si personne n'envoie
+  // la clé. Passer `corpsWebhook: {}` pour exercer ce refus.
+  const corps = corpsWebhook === undefined ? { google_api_key: 'AIza-test-630' } : corpsWebhook;
   const sortie = await execCode(RAG, 'Extract Content', { json: amont },
-    { 'Prepare Callback Start': amont }, res.helpers, source);
+    { 'Prepare Callback Start': amont, 'Verify HMAC': { body: corps } }, res.helpers, source);
   return { sortie, appels: res.appels };
 }
 

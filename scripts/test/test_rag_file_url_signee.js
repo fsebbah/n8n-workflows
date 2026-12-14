@@ -101,11 +101,18 @@ function valider(body) {
  * l'URL réellement appelée et les options, ce qui est le seul moyen de prouver
  * la PRIORITÉ (et non la simple présence d'une lecture).
  */
-function extraire(ctx, reponses) {
+function extraire(ctx, reponses, corpsWebhook) {
   const n = noeud('Extract Content');
   const appels = [];
   const item = { json: { context: ctx } };
   const faux = { first: () => item, all: () => [item], item: item };
+  // ⚠️ #630 : `Extract Content` relit la clé Google dans le CORPS du webhook, et
+  // non dans le contexte — `Validate Payload` ne la retourne pas, pour qu'elle ne
+  // soit pas recopiée dans les données d'exécution. Le bac à sable doit donc
+  // fournir `Verify HMAC`, sans quoi tout le nœud lève.
+  const corps = corpsWebhook === undefined ? { google_api_key: 'AIza-test-630' } : corpsWebhook;
+  const itemHmac = { json: { body: corps } };
+  const fauxHmac = { first: () => itemHmac, all: () => [itemHmac], item: itemHmac };
   const self = { helpers: { httpRequest: async (opts) => {
     appels.push(opts);
     // ⚠️ RESSERRÉ (n8n-workflows#624). Ce faux réseau rendait la MÊME chaîne
@@ -122,6 +129,7 @@ function extraire(ctx, reponses) {
   const f = new Function('$input', '$', '$env', 'Buffer',
     'return (async () => {\n' + n.parameters.jsCode + '\n})();');
   return f.call(self, faux, (a) => {
+    if (a === 'Verify HMAC') return fauxHmac;
     if (a !== 'Prepare Callback Start') throw new Error(`nœud « ${a} » non fourni`);
     return faux;
   }, {}, Buffer)
