@@ -15,7 +15,7 @@
         "color": 6,
         "width": 500,
         "height": 700,
-        "content": "## Document Translate Worker\n\n**Endpoint:** POST /webhook/document-translate-worker\n\n**Input:**\n```json\n{\n  \"job_type\": \"pdf_translation\",\n  \"document\": {\n    \"type\": \"pdf | image | text | pages\",\n    \"content\": \"base64 | text | url\",\n    \"filename\": \"document.pdf\",\n    \"total_pages\": 35\n  },\n  \"source_language\": \"he\",\n  \"target_language\": \"fr\",\n  \"api_key\": \"sk-ant-...\",\n  \"openai_api_key\": \"sk-...\",\n  \"project_id\": \"...\",\n  \"callback_url\": \"https://...\",\n  \"job_id\": \"optional-custom-id\"\n}\n```\n\n**Réponse : TOUJOURS 202, jamais le résultat**\n\n⚠️ Ce webhook répond `202` **avant** de traduire, que `callback_url` soit fourni ou non.\nLa réponse ne contient JAMAIS le texte traduit. Elle porte un `job_id` et un bloc\n`retrieval` qui dit comment récupérer le résultat :\n\n```json\n{\n  \"success\": true, \"job_id\": \"doc_m3x8f2a1b9\", \"status\": \"processing\",\n  \"total_pages\": 35, \"has_callback\": false,\n  \"retrieval\": {\n    \"mode\": \"polling\",\n    \"status_url\": \"GET /webhook/document-job-status?job_id=doc_m3x8f2a1b9\",\n    \"result_url\": \"GET /webhook/document-result-get?job_id=doc_m3x8f2a1b9\",\n    \"poll_interval_seconds\": 5, \"result_ttl_seconds\": 3600\n  }\n}\n```\n\n- **`callback_url` fourni** → `mode: \"callback\"`, le résultat est POSTé dessus à la fin,\n  en-têtes `Content-Type` + `X-N8N-Signature` (HMAC-SHA256). RFC-040.\n- **`callback_url` absent** → `mode: \"polling\"`. Interroger `status_url` jusqu'à\n  `status: \"completed\"`, puis lire `result_url`. Le résultat reste lisible **une heure**.\n\nLes chemins sont RELATIFS : à résoudre sur l'hôte que vous venez d'appeler, jamais sur\nune base publiée (`N8N_WEBHOOK_BASE_URL` peut désigner un hôte non joignable).\n\n**Routage automatique:**\n- `pdf` → /webhook/pdf-extractor → extraction texte\n- `image` → /webhook/image-ocr (Mistral) → OCR\n- `text` → découpage automatique\n- `pages` → utilisation directe\n\n**Process:**\n1. Validate & create job\n2. Lire callback_url (décide du MODE DE LIVRAISON, pas du mode de réponse)\n3. Répondre 202 immédiatement — TOUJOURS, résultat jamais inclus\n4. Route by document.type → extract if needed\n5. Split into pages\n6. Translate each page (Claude)\n7. Update progress\n8. Combine & store result\n9. POST to callback_url if async"
+        "content": "## Document Translate Worker\n\n**Endpoint:** POST /webhook/document-translate-worker\n\n**Input:**\n```json\n{\n  \"job_type\": \"pdf_translation\",\n  \"document\": {\n    \"type\": \"pdf | image | text | pages\",\n    \"content\": \"base64 | text | url\",\n    \"filename\": \"document.pdf\",\n    \"total_pages\": 35\n  },\n  \"source_language\": \"he\",\n  \"target_language\": \"fr\",\n  \"api_key\": \"sk-ant-...\",\n  \"openai_api_key\": \"sk-...\",\n  \"project_id\": \"...\",\n  \"callback_url\": \"https://...\",\n  \"job_id\": \"optional-custom-id\"\n}\n```\n\n**Réponse : TOUJOURS 202, jamais le résultat**\n\n⚠️ Ce webhook répond `202` **avant** de traduire, que `callback_url` soit fourni ou non.\nLa réponse ne contient JAMAIS le texte traduit. Elle porte un `job_id` et un bloc\n`retrieval` qui dit comment récupérer le résultat :\n\n```json\n{\n  \"success\": true, \"job_id\": \"doc_m3x8f2a1b9\", \"status\": \"processing\",\n  \"total_pages\": 35, \"has_callback\": false,\n  \"retrieval\": {\n    \"mode\": \"polling\",\n    \"status_url\": \"GET /webhook/document-job-status?job_id=doc_m3x8f2a1b9\",\n    \"result_url\": \"GET /webhook/document-result-get?job_id=doc_m3x8f2a1b9\",\n    \"poll_interval_seconds\": 5, \"result_ttl_seconds\": 3600\n  }\n}\n```\n\n- **`callback_url` fourni** → `mode: \"callback\"`, le résultat est POSTé dessus à la fin,\n  en-têtes `Content-Type` + `X-N8N-Signature` (HMAC-SHA256). RFC-040.\n- **`callback_url` absent** → `mode: \"polling\"`. Interroger `status_url` jusqu'à\n  `status: \"completed\"`, puis lire `result_url`. Le résultat reste lisible **une heure**.\n\nLes chemins sont RELATIFS : à résoudre sur l'hôte que vous venez d'appeler, jamais sur\nune base publiée (`N8N_WEBHOOK_BASE_URL` peut désigner un hôte non joignable).\n\n**Routage automatique:**\n- `pdf` → /webhook/pdf-extractor → extraction texte\n- `image` → /webhook/image-ocr (Mistral) → OCR\n- `text` → découpage automatique\n- `pages` → utilisation directe\n\n**Process:**\n1. Validate & create job\n2. Lire callback_url (décide du MODE DE LIVRAISON, pas du mode de réponse)\n3. Répondre 202 immédiatement — TOUJOURS, résultat jamais inclus\n4. Route by document.type → extract if needed\n4 bis. **Extraction réussie ?** — une extraction VIDE ou en échec ne part plus en\n   traduction : le job passe `failed` avec un code qui nomme la cause\n   (`OCR_EMPTY_TEXT`, `PDF_EMPTY_TEXT`, `OCR_HTTP_ERROR`, `PDF_HTTP_ERROR`), et le\n   `callback_url`, s'il y en a un, reçoit le rappel d'erreur signé. Avant #629, le\n   document vide était traduit page par page — facturé — et rendu `completed`.\n5. Split into pages\n6. Translate each page (Claude)\n7. Update progress\n8. Combine & store result\n9. POST to callback_url if async"
       }
     },
     {
@@ -310,7 +310,7 @@
         150
       ],
       "parameters": {
-        "jsCode": "const input = $input.first().json;\nconst prevData = $('Prepare Response').first().json;\n\nconst data = input.body || input;\nconst statusCode = input.statusCode || 200;\n\nlet extractedText = '';\nlet pages = [];\nlet totalPages = prevData.totalPages;\nlet extractionError = null;\n\nif (statusCode >= 400 || data.error) {\n  extractionError = data.error?.message || `Extraction failed: HTTP ${statusCode}`;\n  extractedText = prevData.document.content || '';\n} else {\n  // Extraire le texte et les pages\n  extractedText = data.text || data.content || '';\n  pages = data.pages || [];\n  totalPages = data.page_count || pages.length || 1;\n}\n\nreturn [{\n  json: {\n    ...prevData,\n    document: {\n      ...prevData.document,\n      type: 'text',\n      content: extractedText,\n      pages: pages,\n      extractedFrom: 'pdf'\n    },\n    totalPages: totalPages,\n    extractionError: extractionError\n  }\n}];"
+        "jsCode": "// ============================================\n// PARSE PDF RESULT — n8n-workflows#629\n// ============================================\n// `MCP - PDF Extractor` rend { success, _trace, data: { text, page_count, info,\n// metadata }, meta } : ni `text` ni `page_count` n'existent au premier niveau. Les\n// lectures précédentes valaient donc `undefined` pour TOUT PDF, et `totalPages`\n// retombait sur 1 quel que soit le document.\nconst input = $input.first().json;\nconst prevData = $('Prepare Response').first().json;\n\nconst data = input.body || input;\nconst statusCode = input.statusCode || 200;\n\n// ── n8n-workflows#629 — lire le texte LÀ OÙ le webhook appelé le pose ─────────\n// Essaie `data.*` AVANT le premier niveau, et RETIENT le champ qui a répondu.\n// Sans ce champ, un vide ne distingue pas « le document ne porte pas de texte »\n// de « on lit au mauvais niveau » — c'est cette ambiguïté qui a laissé le défaut\n// vivre, puisque la réponse est un 200 dans les deux cas.\nconst lireTexte = (racine, champs) => {\n  for (const champ of champs) {\n    const valeur = champ.split('.').reduce((o, k) => (o == null ? undefined : o[k]), racine);\n    if (typeof valeur === 'string' && valeur.trim().length > 0) return { texte: valeur, champ };\n  }\n  return { texte: '', champ: null };\n};\n\nlet extractedText = '';\nlet champSource = null;\nlet pages = [];\nlet totalPages = prevData.totalPages;\nlet extractionError = null;\nlet extractionErrorCode = null;\n\nif (statusCode >= 400 || data.error) {\n  extractionErrorCode = 'PDF_HTTP_ERROR';\n  extractionError = data.error?.message || `Extraction failed: HTTP ${statusCode}`;\n  // 🔴 L'ancien repli rendait `prevData.document.content` : sur un PDF, c'est le\n  // BASE64 du fichier. Les pages partaient donc à Claude sous forme de base64,\n  // facturées, et le résultat était rendu comme une traduction. On ne replie plus.\n  extractedText = '';\n} else {\n  const lu = lireTexte(data, ['data.text', 'data.content', 'text', 'content']);\n  extractedText = lu.texte;\n  champSource = lu.champ;\n  pages = (Array.isArray(data.data?.pages) && data.data.pages)\n    || (Array.isArray(data.pages) && data.pages) || [];\n  // `page_count` peut légitimement manquer (null) : `??` ne suffit pas, il faut un\n  // nombre STRICTEMENT positif, sinon la boucle de traduction tournerait 0 fois.\n  const compte = Number(data.data?.page_count ?? data.page_count);\n  totalPages = Number.isFinite(compte) && compte > 0\n    ? compte\n    : (pages.length || prevData.totalPages || 1);\n  if (!extractedText) {\n    extractionErrorCode = 'PDF_EMPTY_TEXT';\n    extractionError = 'Extraction PDF sans texte exploitable - un PDF scanne doit passer '\n      + 'par le type image (OCR), pas par pdf-extractor';\n  }\n}\n\nreturn [{\n  json: {\n    ...prevData,\n    document: {\n      ...prevData.document,\n      type: 'text',\n      content: extractedText,\n      pages: pages,\n      extractedFrom: 'pdf'\n    },\n    totalPages: totalPages,\n    extractionError: extractionError,\n    extractionErrorCode: extractionErrorCode,\n    extractionFailed: !!extractionError,\n    extractionSource: champSource\n  }\n}];"
       }
     },
     {
@@ -349,7 +349,7 @@
         300
       ],
       "parameters": {
-        "jsCode": "const input = $input.first().json;\nconst prevData = $('Prepare Response').first().json;\n\nconst data = input.body || input;\nconst statusCode = input.statusCode || 200;\n\nlet extractedText = '';\nlet extractionError = null;\n\nif (statusCode >= 400 || data.error) {\n  extractionError = data.error?.message || `OCR failed: HTTP ${statusCode}`;\n  extractedText = '';\n} else {\n  // Extraire le texte OCR\n  extractedText = data.text || data.content || data.ocr_text || '';\n}\n\nreturn [{\n  json: {\n    ...prevData,\n    document: {\n      ...prevData.document,\n      type: 'text',\n      content: extractedText,\n      extractedFrom: 'ocr'\n    },\n    totalPages: 1,\n    extractionError: extractionError\n  }\n}];"
+        "jsCode": "// ============================================\n// PARSE OCR RESULT — n8n-workflows#629\n// ============================================\n// `MCP - Image OCR` rend { success, data: { text, … }, meta } : son texte vit dans\n// `data.text`, et le premier niveau ne porte NI `text`, NI `content`, NI `ocr_text`.\n// Les trois champs essayés ici valaient donc tous `undefined` et `extractedText` la\n// chaîne vide pour TOUTE image — sans que rien ne le signale, la réponse étant un 200.\n// Même famille que #624 (trois chemins de `RAG - Ingest`) et #627.\nconst input = $input.first().json;\nconst prevData = $('Prepare Response').first().json;\n\nconst data = input.body || input;\nconst statusCode = input.statusCode || 200;\n\n// ── n8n-workflows#629 — lire le texte LÀ OÙ le webhook appelé le pose ─────────\n// Essaie `data.*` AVANT le premier niveau, et RETIENT le champ qui a répondu.\n// Sans ce champ, un vide ne distingue pas « le document ne porte pas de texte »\n// de « on lit au mauvais niveau » — c'est cette ambiguïté qui a laissé le défaut\n// vivre, puisque la réponse est un 200 dans les deux cas.\nconst lireTexte = (racine, champs) => {\n  for (const champ of champs) {\n    const valeur = champ.split('.').reduce((o, k) => (o == null ? undefined : o[k]), racine);\n    if (typeof valeur === 'string' && valeur.trim().length > 0) return { texte: valeur, champ };\n  }\n  return { texte: '', champ: null };\n};\n\nlet extractedText = '';\nlet champSource = null;\nlet extractionError = null;\nlet extractionErrorCode = null;\n\nif (statusCode >= 400 || data.error) {\n  extractionErrorCode = 'OCR_HTTP_ERROR';\n  extractionError = data.error?.message || `OCR failed: HTTP ${statusCode}`;\n} else {\n  const lu = lireTexte(data, ['data.text', 'data.content', 'data.ocr_text', 'text', 'content', 'ocr_text']);\n  extractedText = lu.texte;\n  champSource = lu.champ;\n  if (!extractedText) {\n    // ⚠️ Un 200 à texte vide n'est PAS un succès : traduire une chaîne vide facture\n    // un appel Claude par page et rend un document VIDE présenté comme traduit.\n    extractionErrorCode = 'OCR_EMPTY_TEXT';\n    extractionError = 'OCR sans texte exploitable - aucun champ connu (data.text, data.content, '\n      + 'data.ocr_text, puis premier niveau) ne porte de texte';\n  }\n}\n\nreturn [{\n  json: {\n    ...prevData,\n    document: {\n      ...prevData.document,\n      type: 'text',\n      content: extractedText,\n      extractedFrom: 'ocr'\n    },\n    totalPages: 1,\n    extractionError: extractionError,\n    extractionErrorCode: extractionErrorCode,\n    extractionFailed: !!extractionError,\n    extractionSource: champSource\n  }\n}];"
       }
     },
     {
@@ -386,7 +386,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2960,
+        3180,
         300
       ],
       "parameters": {
@@ -420,7 +420,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3180,
+        3400,
         300
       ],
       "parameters": {
@@ -433,7 +433,7 @@
       "type": "n8n-nodes-base.splitInBatches",
       "typeVersion": 3,
       "position": [
-        3400,
+        3620,
         300
       ],
       "parameters": {
@@ -447,7 +447,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3620,
+        3840,
         400
       ],
       "parameters": {
@@ -490,7 +490,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3840,
+        4060,
         400
       ],
       "parameters": {
@@ -503,7 +503,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        4060,
+        4280,
         400
       ],
       "parameters": {
@@ -537,7 +537,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4280,
+        4500,
         400
       ],
       "parameters": {
@@ -550,7 +550,7 @@
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        4500,
+        4720,
         400
       ]
     },
@@ -560,7 +560,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3620,
+        3840,
         200
       ],
       "parameters": {
@@ -573,7 +573,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3840,
+        4060,
         200
       ],
       "parameters": {
@@ -594,7 +594,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        4060,
+        4280,
         200
       ],
       "parameters": {
@@ -624,7 +624,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        4280,
+        4500,
         200
       ],
       "parameters": {
@@ -656,7 +656,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4500,
+        4720,
         100
       ],
       "parameters": {
@@ -669,7 +669,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        4720,
+        4940,
         100
       ],
       "parameters": {
@@ -703,7 +703,7 @@
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        4940,
+        5160,
         200
       ]
     },
@@ -713,7 +713,7 @@
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        4500,
+        4720,
         300
       ]
     },
@@ -723,11 +723,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4720,
+        4940,
         -100
       ],
       "parameters": {
-        "jsCode": "// Signature deleguee au noeud Crypto natif qui suit : le bac a sable n8n\n// interdit require('crypto'). Cf. n8n-workflows#476.\n// RFC-040: Prepare error callback with HMAC signature\nconst input = $input.first().json;\n\nconst callbackBody = {\n  success: false,\n  job_id: input.jobId,\n  status: 'failed',\n  error: {\n    code: 'TRANSLATION_ERROR',\n    message: input.error || 'Translation processing failed',\n    details: input.errorDetails || null\n  },\n  failed_at: new Date().toISOString()\n};\n\nconst corps_json = JSON.stringify(callbackBody);\n\nreturn [{\n  json: {\n    callbackUrl: input.callbackUrl,\n    callbackBody: callbackBody,\n    corps_json: corps_json,\n    rappel_signable: !!$env.N8N_WEBHOOK_SECRET\n  }\n}];"
+        "jsCode": "// Signature deleguee au noeud Crypto natif qui suit : le bac a sable n8n\n// interdit require('crypto'). Cf. n8n-workflows#476.\n// RFC-040: Prepare error callback with HMAC signature\nconst input = $input.first().json;\n\nconst callbackBody = {\n  success: false,\n  job_id: input.jobId,\n  status: 'failed',\n  error: {\n    // #629 : le code vient de l'appelant quand il en porte un (échec d'extraction),\n    // sinon on garde le code historique.\n    code: input.errorCode || 'TRANSLATION_ERROR',\n    message: input.error || 'Translation processing failed',\n    details: input.errorDetails || null\n  },\n  failed_at: new Date().toISOString()\n};\n\nconst corps_json = JSON.stringify(callbackBody);\n\nreturn [{\n  json: {\n    callbackUrl: input.callbackUrl,\n    callbackBody: callbackBody,\n    corps_json: corps_json,\n    rappel_signable: !!$env.N8N_WEBHOOK_SECRET\n  }\n}];"
       }
     },
     {
@@ -736,7 +736,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        4940,
+        5160,
         -100
       ],
       "parameters": {
@@ -770,7 +770,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4500,
+        4720,
         -100
       ],
       "parameters": {
@@ -783,7 +783,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        4500,
+        4720,
         -250
       ],
       "parameters": {
@@ -834,7 +834,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3840,
+        4060,
         420
       ],
       "onError": "continueRegularOutput"
@@ -851,7 +851,7 @@
       "type": "n8n-nodes-base.crypto",
       "typeVersion": 1,
       "position": [
-        4670,
+        4890,
         140
       ],
       "id": "sign-success-callback",
@@ -869,11 +869,90 @@
       "type": "n8n-nodes-base.crypto",
       "typeVersion": 1,
       "position": [
-        4890,
+        5110,
         -60
       ],
       "id": "sign-error-callback",
       "name": "Sign Error Callback"
+    },
+    {
+      "id": "extraction-reussie",
+      "name": "Extraction réussie ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2960,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "extraction-reussie",
+              "leftValue": "={{ $json.extractionFailed !== true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "echec-extraction",
+      "name": "Échec extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3180,
+        560
+      ],
+      "parameters": {
+        "jsCode": "// ── n8n-workflows#629 — un échec d'extraction SORT du workflow ────────────────\n// Avant : `extractionError` était écrit par les deux nœuds d'extraction et relu par\n// PERSONNE (8 occurrences, 0 lecteur). Un OCR en échec comme une extraction à zéro\n// caractère continuait vers `Split Document`, la boucle Claude traduisait du vide\n// page par page — facturé — et le job finissait `completed` sur un document vide.\n//\n// Ce nœud porte l'identité du job et le rappel : les deux nœuds qui suivent en\n// dépendent, et un nœud HTTP REMPLACE l'item, d'où le branchement en parallèle\n// plutôt qu'en série.\nconst d = $input.first().json;\n\nreturn [{\n  json: {\n    jobId: d.jobId,\n    projectId: d.projectId,\n    error: d.extractionError || 'Extraction impossible',\n    errorCode: d.extractionErrorCode || 'EXTRACTION_FAILED',\n    errorDetails: {\n      document_type: d.documentType || null,\n      extracted_from: d.document?.extractedFrom || null,\n      source_field: d.extractionSource || null\n    },\n    callbackUrl: d.callbackUrl || null,\n    hasCallback: !!d.callbackUrl\n  }\n}];"
+      }
+    },
+    {
+      "id": "marquer-echec-extraction",
+      "name": "Marquer échec extraction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3400,
+        700
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.TORAH_API_URL }}/api/v2/jobs/{{ $json.jobId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Project-ID",
+              "value": "={{ $json.projectId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'failed', error: { code: $json.errorCode, message: $json.error, details: $json.errorDetails } }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      }
     }
   ],
   "connections": {
@@ -1045,7 +1124,7 @@
       "main": [
         [
           {
-            "node": "Update After Extraction",
+            "node": "Extraction réussie ?",
             "type": "main",
             "index": 0
           }
@@ -1294,6 +1373,40 @@
         [
           {
             "node": "Send Error Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraction réussie ?": {
+      "main": [
+        [
+          {
+            "node": "Update After Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Échec extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Échec extraction": {
+      "main": [
+        [
+          {
+            "node": "Marquer échec extraction",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Error Has Callback?",
             "type": "main",
             "index": 0
           }
