@@ -84,11 +84,13 @@ T('gpt-4.1-mini + reasoning:false → forme moderne quand même', [false, false,
    corpsDe('OpenAI API', v).max_completion_tokens >= 1024]);
 // Et la temperature suit le modèle, pas le drapeau : `gpt-4.1-mini` n'a jamais été
 // mesuré comme l'acceptant, donc elle n'est pas envoyée — l'appelant est averti par
-// `Signal filtre domaines`. Seul `gpt-4o-mini` la garde (mesuré, azy.daily#411).
+// `Signal filtre domaines`. `gpt-4o-mini` la gardait (mesuré, azy.daily#411) — il est
+// RETIRÉ depuis le 2026-12-18, donc l'exception n'a plus de modèle à couvrir et la
+// température est refusée pour tout OpenAI. L'appelant en est averti, jamais en silence.
 T('… une temperature demandée n\'est PAS envoyée à un modèle non mesuré', undefined,
   corpsDe('OpenAI API', D({ provider: 'openai', model: 'gpt-4.1-mini', temperature: 0.2 })).temperature);
-T('… mais elle l\'est pour gpt-4o-mini', 0.2,
-  corpsDe('OpenAI API', D({ provider: 'openai', model: 'gpt-4o-mini', temperature: 0.2 })).temperature);
+T('… et elle ne l\'est plus pour aucun modèle openai', undefined,
+  corpsDe('OpenAI API', D({ provider: 'openai', model: 'gpt-6-luna', temperature: 0.2 })).temperature);
 
 console.log('\n3. OpenAI chat/completions : fragment tel quel, tier relayé');
 c = corpsDe('OpenAI API', D({ provider: 'openai', model: 'gpt-5.6-luna', reasoning_config: { reasoning_effort: 'none' }, service_tier: 'flex' }));

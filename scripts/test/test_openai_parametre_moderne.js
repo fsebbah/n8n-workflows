@@ -104,12 +104,17 @@ console.log('\n── 2. echantillonnage_refuse suit ce qu\'on envoie vraiment')
 {
   const wf = charger('LLM_-_Call_Messages');
   const vi = corpsDe(noeud(wf, 'Validate Input'));
-  verifier('relais : un modele openai INCONNU refuse l\'echantillonnage',
-    /provider\s*===\s*'openai'\s*&&\s*!OPENAI_ECHANTILLONNAGE_MESURE/.test(vi.replace(/\n/g, ' ')),
+  // `gpt-4o-mini` etait le SEUL modele openai mesure comme acceptant la temperature
+  // (#411, temperature:0.7 -> 200). Retire par decision du 2026-12-18, il ne reste plus
+  // un seul nom vivant a mettre dans la liste blanche : elle rend desormais la meme
+  // reponse que son absence. On la supprime plutot que de la repeupler -- y inscrire
+  // `gpt-6-luna` serait affirmer une mesure que personne n'a faite.
+  verifier('relais : tout modele openai refuse l\'echantillonnage',
+    /provider\s*===\s*'openai'\s*\|\|/.test(vi.replace(/\n/g, ' ')),
     'defaut sur : ne pas envoyer une temperature a un modele qu\'on ne connait pas');
-  verifier('relais : gpt-4o-mini garde l\'echantillonnage, mesure #411',
-    /OPENAI_ECHANTILLONNAGE_MESURE\s*=\s*\/\^.*gpt-4o-mini/.test(vi),
-    'le retirer changerait en silence un modele que personne n\'a retire');
+  verifier('relais : plus aucune liste blanche d\'echantillonnage a entretenir',
+    !/OPENAI_ECHANTILLONNAGE_MESURE\s*=/.test(vi),
+    'une liste blanche sans modele vivant est un entretien pour rien');
   verifier('relais : la famille Claude 5 reste couverte',
     /claude-\[a-z\]\+-5/.test(vi),
     'ce drapeau sert aussi a Anthropic API — ne pas le restreindre a openai');
@@ -155,8 +160,15 @@ console.log('\n── 3. La vocalisation garde sa marge de raisonnement');
 // casse la transcription pour « corriger » un modele de conversation.
 //
 // L'invariant porte donc sur les positions ou le modele est ENVOYE ou sert de
-// DEFAUT, et sur `gpt-4o` EXACT -- jamais `gpt-4o-mini`, qui est un autre modele
-// dont personne n'a annonce le retrait.
+// DEFAUT. `gpt-4o-mini` a rejoint la liste des retires le 2026-12-18 -- il n'y etait
+// pas la veille, et ce test disait alors le contraire : c'est une DECISION, pas une
+// propriete du code, et elle doit s'y lire.
+//
+// ⚠️ Le motif exige le guillemet FERMANT juste apres le nom : `gpt-4o-mini-transcribe`
+// (modele AUDIO, route /v1/audio/transcriptions, non retire) n'est donc jamais atteint
+// par l'entree `gpt-4o-mini`, et `gpt-4o-mini` ne l'est jamais par l'entree `gpt-4o`.
+// C'est ce qui permet d'avoir les trois noms dans la meme liste sans que le plus court
+// avale le plus long.
 const JOUE = nom => new RegExp(
   "(\\|\\||\\?\\?)\\s*'" + nom + "'"      // || 'x'   ?? 'x'
   + "|=\\s*'" + nom + "'"                      // = 'x'
@@ -172,7 +184,7 @@ for (const fichier of PARC) {
     for (const ligne of brut.split('\n')) {
       if (ligne.trim().startsWith('//')) continue;       // un commentaire ne joue rien
       if (ligne.includes('transcribe')) continue;        // famille audio, non concernee
-      for (const mort of ['gpt-4o', 'gpt-5-mini']) {
+      for (const mort of ['gpt-4o', 'gpt-4o-mini', 'gpt-5-mini']) {
         if (JOUE(mort).test(ligne)) {
           joues++;
           echecs.push(`${fichier} · ${n.name} : joue encore ${mort} — ${ligne.trim().slice(0, 90)}`);
@@ -213,12 +225,22 @@ console.log('\n── 6. Les controles discriminent');
   verifier('(3) la temperature d\'hier serait detectee',
     /corps\.temperature\s*=/.test(ancienCorps));
   const ancienDrapeau = "const echantillonnageRefuse = FAMILLES.some(r => r.test(model));";
-  verifier('(4) l\'ancien echantillonnage_refuse serait detecte',
-    !/provider\s*===\s*'openai'\s*&&\s*!OPENAI_ECHANTILLONNAGE_MESURE/.test(ancienDrapeau));
-  // Et le sur-correctif que j'ai failli livrer : couper la temperature pour TOUT openai.
-  const surCorrectif = "const echantillonnageRefuse = provider === 'openai' || FAMILLES.some(r => r.test(model));";
-  verifier('(4bis) le sur-correctif « tout openai » serait detecte lui aussi',
-    !/provider\s*===\s*'openai'\s*&&\s*!OPENAI_ECHANTILLONNAGE_MESURE/.test(surCorrectif));
+  // ⚠️ Ce controle a CHANGE DE CIBLE le 2026-12-18, et il faut le dire : il verrouillait
+  // la liste blanche `!OPENAI_ECHANTILLONNAGE_MESURE`, et traitait « couper la temperature
+  // pour tout openai » comme le sur-correctif a rejeter. Le retrait de `gpt-4o-mini` a
+  // retourne la situation : cette forme-la est devenue la JUSTE, parce que la mesure qui
+  // la rendait fausse portait sur un modele qui n'existe plus. Ce qui est detecte
+  // desormais, c'est une liste blanche qui nomme un modele RETIRE.
+  // Le drapeau d'AVANT #636 ne mentionnait pas openai du tout : la regle d'aujourd'hui
+  // doit donc tomber dessus.
+  verifier('(4) le drapeau d\'avant #636 serait detecte',
+    !/provider\s*===\s*'openai'\s*\|\|/.test(ancienDrapeau));
+  // Et celui de #636, qui exemptait la liste blanche, doit tomber lui aussi -- sinon le
+  // test ne distinguerait pas « plus de liste » de « liste encore la ».
+  const drapeau636 = "const echantillonnageRefuse = (provider === 'openai' && !OPENAI_ECHANTILLONNAGE_MESURE.test(model)) || FAMILLES.some(r => r.test(model));";
+  verifier('(4bis) le drapeau de #636 (liste blanche) serait detecte',
+    !/provider\s*===\s*'openai'\s*\|\|/.test(drapeau636)
+    && /OPENAI_ECHANTILLONNAGE_MESURE\s*=?/.test(drapeau636));
   verifier('(5) un defaut gpt-4o serait detecte',
     /gpt-4o/.test("const model = body.model || 'gpt-4o';"));
 }
