@@ -234,15 +234,16 @@ console.log('\n7. NON-RÉGRESSION — les autres types reçoivent la même URL')
   const corpsDe = (r, chemin) => (r.appels.filter(
     (a) => String(a.url).indexOf('/webhook/' + chemin) !== -1)[0] || {}).body || {};
 
-  // pdf scanné : Tika rend un texte trop court (< 100 car.) → bascule sur l'OCR.
-  const rPdf = await extraire({ file_type: 'pdf', file_url: SIGNEE,
-    mistral_api_key: 'mk-essai-file-url' }, {
-    'office-extractor': { success: true, text: '' },
-    'pdf-ocr': { success: true, data: { text: 'Texte OCR mesure, assez long pour etre ingere tel quel.' } },
+  // 🔴 pdf : la bascule OCR a été retirée le 2026-12-18 (#630 branche B) — un PDF
+  // scanné ne nous arrive jamais en `pdf`. Tika reste appelé, et c'est LUI qui
+  // doit recevoir l'URL signée telle quelle.
+  const NATIF = 'Texte natif restitue par Tika, volontairement assez long pour depasser sans ambiguite le seuil des cent caracteres du garde-fou.';
+  const rPdf = await extraire({ file_type: 'pdf', file_url: SIGNEE }, {
+    'office-extractor': { success: true, text: NATIF },
   });
-  egal('pdf scanné : office-extractor reçoit l’URL SIGNÉE', corpsDe(rPdf, 'office-extractor').file_url, SIGNEE);
-  egal('pdf scanné : pdf-ocr reçoit l’URL SIGNÉE', corpsDe(rPdf, 'pdf-ocr').file_url, SIGNEE);
-  ok('pdf scanné : le chemin ABOUTIT, texte non vide',
+  egal('pdf : office-extractor reçoit l’URL SIGNÉE', corpsDe(rPdf, 'office-extractor').file_url, SIGNEE);
+  egal('pdf : AUCUN appel à pdf-ocr', (rPdf.appels || []).filter((x) => /pdf-ocr/.test(String(x.url))).length, 0);
+  ok('pdf : le chemin ABOUTIT, texte non vide',
      (rPdf.sortie || {}).char_count > 0, `levé : ${rPdf.leve} / sortie = ${JSON.stringify(rPdf.sortie)}`);
 
   // bureautique : un seul appel, `text` au premier niveau (forme mesurée).
@@ -252,25 +253,25 @@ console.log('\n7. NON-RÉGRESSION — les autres types reçoivent la même URL')
   egal('docx : office-extractor reçoit l’URL SIGNÉE', corpsDe(rOff, 'office-extractor').file_url, SIGNEE);
   ok('docx : le chemin ABOUTIT', (rOff.sortie || {}).char_count > 0, `levé : ${rOff.leve}`);
 
-  // audio/vidéo : le champ est `video_url`, et la réponse porte `transcript`.
-  const rAud = await extraire({ file_type: 'mp4', file_url: SIGNEE }, {
-    'video-transcription': { success: true, transcript: 'Transcription mesuree.', data: { transcript: 'Transcription mesuree.' } },
-  });
-  egal('mp4 : video-transcription reçoit l’URL SIGNÉE dans `video_url`',
-       corpsDe(rAud, 'video-transcription').video_url, SIGNEE);
-  ok('mp4 : le chemin ABOUTIT', (rAud.sortie || {}).char_count > 0, `levé : ${rAud.leve}`);
-
-  // réunion : le champ est `data`, et le texte est dans `data.transcript_full`.
-  const rMeet = await extraire({ file_type: 'meeting', file_url: SIGNEE,
-    assemblyai_api_key: 'aai-essai' }, {
-    'speaker-identifier': { success: true, data: { transcript_full: 'Speaker A Bonjour.' } },
-  });
-  egal('meeting : speaker-identifier reçoit l’URL SIGNÉE dans `data`',
-       corpsDe(rMeet, 'speaker-identifier').data, SIGNEE);
-  ok('meeting : le chemin ABOUTIT', (rMeet.sortie || {}).char_count > 0, `levé : ${rMeet.leve}`);
+  // 🔴 audio/vidéo et réunion : ces chemins n'existent plus depuis la branche B
+  // (#630, arbitrage du 14/12). Vérifier qu'ils reçoivent l'URL signée n'a plus
+  // d'objet — il n'y a plus d'extracteur à qui la transmettre. L'invariant qui
+  // les concerne est désormais PLUS FORT : ils sont refusés AVANT tout appel,
+  // donc l'URL signée n'est jamais utilisée du tout.
+  for (const type of ['mp4', 'audio', 'youtube', 'meeting']) {
+    const r = await extraire({ file_type: type, file_url: SIGNEE }, {
+      'video-transcription': { success: true, transcript: 'ne doit pas etre atteint' },
+      'speaker-identifier': { success: true, data: { transcript_full: 'ne doit pas etre atteint' } },
+    });
+    ok(`${type} : refusé par son type`, /non pris en charge/.test(String(r.leve || '')),
+       `levé : ${r.leve}`);
+    egal(`${type} : AUCUN appel réseau, l’URL signée n’est pas utilisée`,
+         (r.appels || []).length, 0);
+  }
 
   // Et aucun de ces appels ne porte d'en-tête d'autorisation (bloc 5 étendu).
-  const tous = [].concat(rPdf.appels, rOff.appels, rAud.appels, rMeet.appels);
+  // (les chemins média n'émettent plus aucun appel : ils sont refusés avant.)
+  const tous = [].concat(rPdf.appels, rOff.appels);
   egal('aucun appel de ces chemins ne porte d’en-tête Authorization',
        tous.filter((a) => Object.keys(a.headers || {}).some((k) => /^authorization$/i.test(k))).length, 0);
 }
