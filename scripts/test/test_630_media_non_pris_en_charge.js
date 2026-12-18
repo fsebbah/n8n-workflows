@@ -216,7 +216,12 @@ const listeDeSource = (wf, nom, nomConstante) => {
     // Le PDF natif passe toujours par Tika, et le seuil de bascule OCR est inchang\u00e9.
     const srcEc = nd(RAG, 'Extract Content').parameters.jsCode;
     controle('seuil de texte natif inchang\u00e9 (100 caract\u00e8res)', /NATIVE_MIN_CHARS = 100/.test(srcEc), true);
-    controle('la branche PDF/OCR est intacte', /OCR_TYPES = \['pdf'\]/.test(srcEc), true);
+    controle('le type pdf reste trait\u00e9', /OCR_TYPES = \['pdf'\]/.test(srcEc), true);
+    // 🔴 Mais la bascule OCR, elle, a \u00e9t\u00e9 retir\u00e9e le 18/12 : un PDF scann\u00e9 arrive
+    // d\u00e9sormais en `md` avec l\'adresse sign\u00e9e du texte, lu par chat.api.
+    controle('plus aucun appel \u00e0 pdf-ocr', /callWebhook\('pdf-ocr'/.test(srcEc), false);
+    controle('le seuil REFUSE au lieu d\'aiguiller',
+      /viaTika\.length < NATIVE_MIN_CHARS/.test(srcEc), true);
   });
 
   console.log(`\n════════ ${total - echecs.length}/${total} contrôles passés ════════`);

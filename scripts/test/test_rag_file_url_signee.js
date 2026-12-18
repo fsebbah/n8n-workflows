@@ -234,15 +234,16 @@ console.log('\n7. NON-RÉGRESSION — les autres types reçoivent la même URL')
   const corpsDe = (r, chemin) => (r.appels.filter(
     (a) => String(a.url).indexOf('/webhook/' + chemin) !== -1)[0] || {}).body || {};
 
-  // pdf scanné : Tika rend un texte trop court (< 100 car.) → bascule sur l'OCR.
-  const rPdf = await extraire({ file_type: 'pdf', file_url: SIGNEE,
-    mistral_api_key: 'mk-essai-file-url' }, {
-    'office-extractor': { success: true, text: '' },
-    'pdf-ocr': { success: true, data: { text: 'Texte OCR mesure, assez long pour etre ingere tel quel.' } },
+  // 🔴 pdf : la bascule OCR a été retirée le 2026-12-18 (#630 branche B) — un PDF
+  // scanné ne nous arrive jamais en `pdf`. Tika reste appelé, et c'est LUI qui
+  // doit recevoir l'URL signée telle quelle.
+  const NATIF = 'Texte natif restitue par Tika, volontairement assez long pour depasser sans ambiguite le seuil des cent caracteres du garde-fou.';
+  const rPdf = await extraire({ file_type: 'pdf', file_url: SIGNEE }, {
+    'office-extractor': { success: true, text: NATIF },
   });
-  egal('pdf scanné : office-extractor reçoit l’URL SIGNÉE', corpsDe(rPdf, 'office-extractor').file_url, SIGNEE);
-  egal('pdf scanné : pdf-ocr reçoit l’URL SIGNÉE', corpsDe(rPdf, 'pdf-ocr').file_url, SIGNEE);
-  ok('pdf scanné : le chemin ABOUTIT, texte non vide',
+  egal('pdf : office-extractor reçoit l’URL SIGNÉE', corpsDe(rPdf, 'office-extractor').file_url, SIGNEE);
+  egal('pdf : AUCUN appel à pdf-ocr', (rPdf.appels || []).filter((x) => /pdf-ocr/.test(String(x.url))).length, 0);
+  ok('pdf : le chemin ABOUTIT, texte non vide',
      (rPdf.sortie || {}).char_count > 0, `levé : ${rPdf.leve} / sortie = ${JSON.stringify(rPdf.sortie)}`);
 
   // bureautique : un seul appel, `text` au premier niveau (forme mesurée).

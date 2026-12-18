@@ -282,21 +282,24 @@ async function principal() {
       [typeof spOk.data.transcript_full, spOk.transcript_full === undefined], ['string', true]);
   });
 
-  await section('2. PDF scanné : le texte réel arrive, et il est découpé', async () => {
-    // Texte natif de 0 caractère → la branche OCR est bien celle qui est prise.
+  await section('2. PDF : Tika seul, et le seuil REFUSE au lieu d\'aiguiller', async () => {
+    // 🔴 La branche OCR Mistral a été RETIRÉE le 2026-12-18 (#630 branche B,
+    // trace écrite de l'api sur l'issue) : un PDF que chat.api juge scanné ne
+    // nous arrive jamais en `pdf`, il arrive en `md` avec l'adresse signée du
+    // texte. Les contrôles « Tika puis OCR » de ce bloc portaient donc sur un
+    // chemin qui n'existe plus. Le défaut de #624 était réel et mesuré — 645
+    // caractères dans `ocr.data.text`, rien dans `ocr.text` — mais il n'y a
+    // plus de lecture à protéger : il reste un SEUIL, et son nouveau rôle.
+    const natif = 'Texte natif restitue par Tika, assez long pour depasser sans ambiguite le seuil des cent caracteres exiges par le garde-fou.';  // 124 caracteres, au-dessus du seuil
     const { sortie, appels } = await extraire('pdf', {
-      'office-extractor': { success: true, text: '', char_count: 0 },
-      'pdf-ocr': ocrOk.json,
+      'office-extractor': { success: true, text: natif, char_count: natif.length },
     });
-    const attenduLen = ocrOk.json.data.text.length;
-    controle('les deux webhooks sont appelés, dans l\'ordre (Tika puis OCR)',
+    controle('un SEUL webhook est appelé, et c\'est Tika',
       appels.filter(a => a.method === 'POST').map(a => String(a.url).split('/webhook/')[1]),
-      ['office-extractor', 'pdf-ocr']);
-    controle('la clé Mistral part dans le corps de pdf-ocr',
-      appels[1].body.mistral_api_key, CONTEXTE.mistral_api_key);
-    controle('méthode = mistral_ocr, extraction_success vrai', [sortie.extraction_method, sortie.extraction_success], ['mistral_ocr', true]);
-    controle(`char_count = longueur du texte RÉEL (${attenduLen})`, sortie.char_count, attenduLen);
-    controle('extracted_text identique au `data.text` de pdf-ocr', sortie.extracted_text === ocrOk.json.data.text, true);
+      ['office-extractor']);
+    controle('méthode = tika_pdf_native, extraction_success vrai',
+      [sortie.extraction_method, sortie.extraction_success], ['tika_pdf_native', true]);
+    controle('char_count = longueur du texte natif', sortie.char_count, natif.length);
     controle('char_count et file_size_bytes cohérents avec extracted_text',
       [sortie.char_count, sortie.file_size_bytes], [sortie.extracted_text.length, sortie.extracted_text.length]);
 
@@ -304,21 +307,51 @@ async function principal() {
     controle('Chunk Text produit au moins une tranche, et pas zéro',
       [chunk.chunk_count > 0, chunk.chunk_count === chunk.chunks.length], [true, true]);
     controle('aucune tranche vide', chunk.chunks.filter(c => c.char_count === 0).length, 0);
+
+    // ⚠️ LE POINT DE BASCULE : avant, 1 à 99 caractères partaient à l'OCR.
+    // Sans refus, ils seraient désormais indexés comme un document COMPLET —
+    // le défaut de #624 déplacé d'un cran, pas corrigé.
+    const court = 'Trois mots seulement.';
+    const sousSeuil = await extraire('pdf', {
+      'office-extractor': { success: true, text: court, char_count: court.length },
+    });
+    controle('sous le seuil : le nœud LÈVE, il n\'indexe rien',
+      [typeof sousSeuil.sortie.erreur, sousSeuil.sortie.extraction_success === undefined], ['string', true]);
+    controle('sous le seuil : le code est EN TÊTE du message',
+      /^n8n_extraction_failed /.test(sousSeuil.sortie.message), true);
+    controle('sous le seuil : le message donne le COMPTE et le minimum',
+      [new RegExp(String(court.length) + ' caracteres').test(sousSeuil.sortie.message),
+       /minimum 100/.test(sousSeuil.sortie.message)], [true, true]);
+    controle('sous le seuil : le message dit quoi faire (file_type md)',
+      /file_type md/.test(sousSeuil.sortie.message), true);
+    controle('sous le seuil : AUCUN deux-points (sinon n8n tronque)',
+      sousSeuil.sortie.message.indexOf(':'), -1);
+    controle('sous le seuil : AUCUN appel à pdf-ocr',
+      sousSeuil.appels.filter(a => /pdf-ocr/.test(String(a.url))).length, 0);
+    controle('⚠️ exactement 100 caractères PASSENT (la borne est inclusive)',
+      (await extraire('pdf', { 'office-extractor': { success: true, text: 'x'.repeat(100) } }))
+        .sortie.extraction_method, 'tika_pdf_native');
+    controle('⚠️ 99 caractères sont REFUSÉS', typeof (await extraire('pdf',
+      { 'office-extractor': { success: true, text: 'x'.repeat(99) } })).sortie.erreur, 'string');
   });
 
   await section('3. Une extraction à 0 caractère est REFUSÉE et NOMMÉE', async () => {
-    // (a) OCR : réponse `success: true` dont le texte est vide.
-    const ocrVide = JSON.parse(JSON.stringify(ocrOk.json));
-    ocrVide.data.text = '';
-    const a = await extraire('pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': ocrVide });
-    controle('OCR vide : le nœud LÈVE (sortie d\'erreur), il ne rend pas d\'item',
+    // (a) Tika : réponse `success: true` dont le texte est vide.
+    const a = await extraire('pdf', { 'office-extractor': { success: true, text: '' } });
+    controle('Tika vide : le nœud LÈVE (sortie d\'erreur), il ne rend pas d\'item',
       [typeof a.sortie.erreur, a.sortie.extraction_success === undefined], ['string', true]);
-    controle('OCR vide : le code `n8n_extraction_failed` est EN TÊTE du message',
+    controle('Tika vide : le code `n8n_extraction_failed` est EN TÊTE du message',
       /^n8n_extraction_failed /.test(a.sortie.message), true);
-    controle('OCR vide : le motif nomme la méthode, les champs lus et les clés reçues',
-      [/mistral_ocr/.test(a.sortie.message), /data\.text/.test(a.sortie.message), /meta/.test(a.sortie.message)],
-      [true, true, true]);
-    controle('OCR vide : AUCUN deux-points dans le message levé (sinon n8n le tronque)',
+    controle('Tika vide : le message nomme le compte lu (0) et le minimum',
+      [/0 caracteres/.test(a.sortie.message), /minimum 100/.test(a.sortie.message)], [true, true]);
+    // Le refus GÉNÉRIQUE de fin de nœud, qui nomme la méthode et les champs lus,
+    // reste vérifié — sur un type qui l'emprunte encore, puisque le PDF est
+    // désormais refusé plus tôt, dans sa branche.
+    const txtVide = await extraire('txt', {}, '');
+    controle('refus générique : nomme la méthode, les champs lus et les clés reçues',
+      [/raw_text/.test(txtVide.sortie.message), /corps HTTP/.test(txtVide.sortie.message),
+       /octets recus/.test(txtVide.sortie.message)], [true, true, true]);
+    controle('Tika vide : AUCUN deux-points dans le message levé (sinon n8n le tronque)',
       a.sortie.message.indexOf(':'), -1);
     controle('OCR vide : ni l\'URL signée, ni l\'hôte interne, ni le port ne fuient',
       [/backblaze/.test(a.sortie.message), /localhost/.test(a.sortie.message), /5678/.test(a.sortie.message)],
@@ -348,25 +381,22 @@ async function principal() {
   });
 
   await section('4. Les discriminants : chaque ancienne lecture réinjectée fait TOMBER son contrôle', async () => {
-    // (1) Le défaut de l'issue : `ocr.text` au premier niveau.
-    const vieilOcr = sourceAvec(
-      "extractedText = lireTexte(ocr, ...vuOcr).texte;",
-      "extractedText = ocr.text || '';");
-    const o = await extraire('pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': ocrOk.json }, '', CONTEXTE, vieilOcr);
-    controle('ANCIEN `ocr.text || \'\'` → plus aucun item rendu, donc char_count mesurable NUL',
-      [o.sortie.extraction_success === undefined, typeof o.sortie.erreur], [true, 'string']);
-    // Et sans le refus, le même code rendait `extraction_success: true` avec 0 caractère :
-    // c'est exactement la combinaison que l'issue décrit, reproduite ici.
-    const vieuxTout = sourceAvec(
-      "extractedText = lireTexte(ocr, ...vuOcr).texte;",
-      "extractedText = ocr.text || '';")
-      .replace(/if \(!extractedText \|\| extractedText\.trim\(\)\.length === 0\) \{[\s\S]*?\n\}\n/, '')
-      .replace('extraction_success: extractedText.length > 0,', 'extraction_success: true,');
-    const vt = await extraire('pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': ocrOk.json }, '', CONTEXTE, vieuxTout);
-    controle('ANCIEN code SANS refus → `extraction_success: true` avec `char_count: 0`',
-      [vt.sortie.extraction_success, vt.sortie.char_count], [true, 0]);
-    const chunkVide = await execCode(RAG, 'Chunk Text', { json: vt.sortie }, { 'Extract Content': vt.sortie });
-    controle('… et Chunk Text produisait ZÉRO tranche, sans que rien ne le signale', chunkVide.chunk_count, 0);
+    // (1) 🔴 Le défaut de l'issue — `ocr.text` lu au premier niveau — n'a plus
+    // de code à protéger : la branche OCR a été retirée le 2026-12-18 (#630 B).
+    // Le discriminant qui compte désormais est celui du GARDE-FOU : sans son
+    // refus, un PDF de quelques caractères est indexé comme document complet,
+    // ce qui est le défaut de #624 déplacé d'un cran.
+    const court = 'Trois mots seulement.';
+    const sansGardeFou = sourceAvec(
+      "  if (viaTika.length < NATIVE_MIN_CHARS) {",
+      "  if (false) {");
+    const g = await extraire('pdf', { 'office-extractor': { success: true, text: court } },
+                             '', CONTEXTE, sansGardeFou);
+    controle('SANS le garde-fou : 21 caractères indexés comme document COMPLET',
+      [g.sortie.extraction_success, g.sortie.char_count], [true, court.length]);
+    const trancheCourte = await execCode(RAG, 'Chunk Text', { json: g.sortie }, { 'Extract Content': g.sortie });
+    controle('… et Chunk Text en fait une tranche, donc le RAG indexe trois mots',
+      trancheCourte.chunk_count, 1);
 
     // (2) 🔴 La branche transcription N'EXISTE PLUS : fermée par la branche B de
     // #630 (arbitrage du 14/12, aucune clé de fournisseur dans la charge utile).
@@ -402,10 +432,13 @@ async function principal() {
         pdfNatif.sortie.extraction_success],
       ['tika_pdf_native', true, true]);
 
-    const pdfScan = await extraire('pdf', { 'office-extractor': { success: true, text: '' }, 'pdf-ocr': ocrOk.json });
-    controle('② pdf scanné — `ocr.data.text` → mistral_ocr, texte réel (CORRIGÉ)',
-      [pdfScan.sortie.extraction_method, pdfScan.sortie.char_count, pdfScan.sortie.extraction_success],
-      ['mistral_ocr', ocrOk.json.data.text.length, true]);
+    // ② 🔴 Le chemin OCR n'existe plus (#630 B) : un PDF sans texte natif
+    // suffisant est refusé ici même, il ne part plus à Mistral.
+    const pdfScan = await extraire('pdf', { 'office-extractor': { success: true, text: '' } });
+    controle('② pdf sans texte natif — refusé, et aucun appel à pdf-ocr',
+      [/non pris en charge|sans texte natif/.test(pdfScan.sortie.message || ''),
+       (pdfScan.appels || []).filter(x => /pdf-ocr/.test(String(x.url))).length],
+      [true, 0]);
 
     // ③ et ④ 🔴 audio/vidéo et réunion ne sont PLUS ingérés (#630, branche B).
     // L'ancienne attente — « le chemin aboutit avec du texte réel » — décrirait
@@ -468,8 +501,13 @@ async function principal() {
       [false, false, true]);
     controle('`extraction_success` n\'est plus un littéral `true`',
       [/extraction_success:\s*true/.test(src), /extraction_success:\s*extractedText\.length > 0/.test(src)], [false, true]);
-    controle('le repli `|| ocr.text` est conservé (n8n-workflows#623 peut changer l\'enveloppe)',
-      /vuOcr = \['data\.text', 'text'\]/.test(src), true);
+    // 🔴 `vuOcr` n'existe plus : la branche OCR a été retirée (#630 B). Le repli
+    // de lecture qui compte désormais est celui de TIKA, qui lui reste appelé —
+    // et #623 peut toujours changer son enveloppe.
+    controle('le repli de lecture de Tika est conservé (`text` puis `data.text`)',
+      /vuPdf = \['text', 'data\.text'\]/.test(src), true);
+    controle('plus aucune lecture de pdf-ocr dans le nœud',
+      /callWebhook\('pdf-ocr'/.test(src), false);
     // ⚠️ Commentaires retirés avant de chercher le bucket : le littéral de
     // production RETIRÉ par un correctif antérieur est encore CITÉ dans un
     // commentaire qui explique pourquoi il n'est plus là. Chercher dans la
