@@ -70,27 +70,32 @@ const corpsAppel = (json) => {
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 1 · LE DÉFAUT NE BOUGE PAS — `gpt-4o` DOIT RENDRE LE CORPS DE LA VEILLE
+// 1 · LE DÉFAUT A CHANGÉ DE NOM (2026-12-18) — ET LA MARGE VAUT POUR TOUT OPENAI
 // ═════════════════════════════════════════════════════════════════════════════
 {
   const v = valider({ text: 'שלום', openai_api_key: 'sk-X' });
   ok('entrée valide', v.valid, JSON.stringify(v.errors));
   egal('le défaut reste openai', v.provider, 'openai');
-  egal('le défaut reste gpt-4o', v.model, 'gpt-4o');
+  egal('le défaut est gpt-6-luna', v.model, 'gpt-6-luna');
   egal('⚠️ aucun effort imposé à un modèle non raisonnant', v.reasoningEffort, null);
   egal('et aucun fragment', v.reasoningConfig, null);
 
   const texte = 'א'.repeat(3000);
-  const corps = corpsAppel({ text: texte, provider: 'openai', model: 'gpt-4o',
+  const corps = corpsAppel({ text: texte, provider: 'openai', model: 'gpt-6-luna',
                              providerCle: 'sk-X', reasoningEffort: null, reasoningConfig: null });
   ok('⚠️ `reasoning_effort` ABSENT du corps', !('reasoning_effort' in corps), JSON.stringify(Object.keys(corps)));
   ok('⚠️ `reasoning_config` ABSENT du corps', !('reasoning_config' in corps));
   egal('⚠️ `temperature` conservée (le relais la retirerait en mode raisonnement)', corps.temperature, 0.1);
-  // La formule d'origine, à la lettre : min(16000, max(1024, car × 2)).
-  egal('⚠️ budget inchangé, sans marge', corps.max_tokens,
-       Math.min(16000, Math.max(1024, Math.ceil(texte.length * 2))));
+  // ⚠️ LA MARGE NE DÉPEND PLUS DE L'EFFORT, MAIS DU FOURNISSEUR (2026-12-18).
+  // Elle était liée à `raisonne`, calculé sur une liste blanche de noms : avec
+  // `gpt-6-luna`, elle retombait à 0 et le budget, calibré au caractère près,
+  // n'avait plus aucune slack pour les jetons de raisonnement. Corriger le seul
+  // nom du paramètre aurait donc changé un 400 bruyant en TRONCATURE SILENCIEUSE
+  // — azy.daily#706 revenu en plus discret. Tout modèle OpenAI peut raisonner.
+  egal('⚠️ budget + marge de 1024, même sans effort demandé', corps.max_tokens,
+       Math.min(16000, Math.max(1024, Math.ceil(texte.length * 2)) + 1024));
   egal('le plafond de 16 000 tient', corpsAppel({ text: 'א'.repeat(20000), provider: 'openai',
-       model: 'gpt-4o', providerCle: 'k', reasoningEffort: null, reasoningConfig: null }).max_tokens, 16000);
+       model: 'gpt-6-luna', providerCle: 'k', reasoningEffort: null, reasoningConfig: null }).max_tokens, 16000);
   // L'invite est calibrée sur gpt-4o : la réécrire changerait le rendu des nekudot.
   ok('l\'invite système parle toujours de nekudot', /nekudot/.test(corps.system), corps.system);
   egal('un seul message utilisateur', corps.messages.length, 1);

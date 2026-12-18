@@ -127,12 +127,22 @@ console.log('\n2. corps envoyé — modèle de raisonnement');
   controle('budget large respecté', grand.max_completion_tokens, 8000);
 }
 
-console.log('\n3. corps envoyé — modèle classique, rien ne change');
+console.log('\n3. corps envoyé — plus de « modèle classique » du tout');
 {
-  const c = corpsOpenAI(valider({ ...BASE, model: 'gpt-4o', max_tokens: 512, temperature: 0.3 }));
-  controle('max_tokens conservé', c.max_tokens, 512);
-  controle('temperature conservée', c.temperature, 0.3);
-  controle('pas de max_completion_tokens', 'max_completion_tokens' in c, false);
+  // ⚠️ Cette section garantissait l'inverse jusqu'au 2026-12-18 : un modèle hors
+  // liste blanche gardait `max_tokens` + `temperature`. Mesuré ce jour-là, cette
+  // branche rendait 400 « 'max_tokens' is not supported with this model » sur
+  // `gpt-6-luna`. `gpt-5-mini` (404) et `gpt-4o` retirés, elle ne servait plus
+  // aucun modèle : supprimée. Le nom du paramètre ne dépend plus d'aucune liste.
+  const c = corpsOpenAI(valider({ ...BASE, model: 'gpt-6-luna', max_tokens: 512, temperature: 0.3 }));
+  controle('plus de max_tokens', 'max_tokens' in c, false);
+  controle('budget en max_completion_tokens', c.max_completion_tokens, 1024);
+  // La température, elle, reste une propriété de la GÉNÉRATION du modèle : un
+  // modèle inconnu ne la reçoit pas (défaut sûr), `gpt-4o-mini` si (mesuré #411).
+  controle('modèle inconnu : pas de temperature', 'temperature' in c, false);
+  const mini = corpsOpenAI(valider({ ...BASE, model: 'gpt-4o-mini', max_tokens: 512, temperature: 0.3 }));
+  controle('gpt-4o-mini : temperature conservée, mesuré #411', mini.temperature, 0.3);
+  controle('gpt-4o-mini : budget moderne lui aussi', mini.max_completion_tokens, 1024);
 }
 
 console.log('\n4. le bloc image traverse intact');
@@ -183,8 +193,10 @@ console.log('\n6. LLM - Call Stream — même contrainte');
   controle('raisonnement : pas de temperature', 'temperature' in r, false);
   controle('raisonnement : budget porté', r.max_completion_tokens, 2048);
   controle('stream conservé', r.stream, true);
-  const c = corps({ model: 'gpt-4o', messages: [{ role: 'user', content: 'x' }], max_tokens: 512, temperature: 0.2 });
-  controle('classique : inchangé', [c.max_tokens, c.temperature], [512, 0.2]);
+  // Même bascule côté flux : plus de branche historique (cf. test_476).
+  const c = corps({ model: 'gpt-6-luna', messages: [{ role: 'user', content: 'x' }], max_tokens: 512, temperature: 0.2 });
+  controle('modèle inconnu : forme moderne au lieu de l\'ancienne',
+    ['max_tokens' in c, 'temperature' in c, c.max_completion_tokens >= 1024], [false, false, true]);
 }
 
 if (process.argv.includes('--en-ligne')) {

@@ -142,7 +142,8 @@ console.log('\n2. Validate Input — modèle libre');
     const v = valider({ ...BASE, openai_api_key: CLE, model: m });
     controle(`« ${m} » accepté et relayé`, [v.valid, v.model], [true, m]);
   }
-  controle('modèle absent → gpt-4o (défaut actuel)', valider({ ...BASE, openai_api_key: CLE }).model, 'gpt-4o');
+  // `gpt-4o` retiré le 2026-12-18 (décision de Franck, après le 404 de `gpt-5-mini`).
+  controle('modèle absent → gpt-6-luna (défaut actuel)', valider({ ...BASE, openai_api_key: CLE }).model, 'gpt-6-luna');
   controle('context.model lu', valider({ ...BASE, openai_api_key: CLE, context: { model: 'gpt-5' } }).model, 'gpt-5');
   controle('modèle non chaîne (42) → invalide', valider({ ...BASE, openai_api_key: CLE, model: 42 }).valid, false);
   controle('modèle blanc → invalide', valider({ ...BASE, openai_api_key: CLE, model: '   ' }).valid, false);
@@ -167,9 +168,13 @@ console.log('\n4. Corps envoyé — garde #459 intacte, clé absente');
   const g5 = corps(valider({ ...BASE, openai_api_key: CLE, model: 'gpt-5', max_tokens: 16 }));
   controle('gpt-5 : ni max_tokens ni temperature', ['max_tokens' in g5, 'temperature' in g5], [false, false]);
   controle('gpt-5 : max_completion_tokens au plancher', g5.max_completion_tokens, 1024);
-  const g4 = corps(valider({ ...BASE, openai_api_key: CLE, model: 'gpt-4o', max_tokens: 512, temperature: 0.3 }));
-  controle('gpt-4o : max_tokens et temperature', [g4.max_tokens, g4.temperature, 'max_completion_tokens' in g4], [512, 0.3, false]);
-  controle('gpt-4o : messages system + user', g4.messages.map(m => m.role), ['system', 'user']);
+  // ⚠️ Il n'y a plus de « branche historique » : un modèle non reconnu recevait
+  // `max_tokens` + `temperature`, les deux refusés par les modèles récents (400
+  // mesuré sur `gpt-6-luna`). Tout modèle reçoit désormais la forme moderne.
+  const g4 = corps(valider({ ...BASE, openai_api_key: CLE, model: 'gpt-6-luna', max_tokens: 512, temperature: 0.3 }));
+  controle('gpt-6-luna : forme moderne, comme gpt-5',
+    ['max_tokens' in g4, 'temperature' in g4, g4.max_completion_tokens >= 1024], [false, false, true]);
+  controle('gpt-6-luna : messages system + user', g4.messages.map(m => m.role), ['system', 'user']);
   controle('clé absente du corps', contientCle(g4) || contientCle(g5), false);
   const guillemets = corps(valider({ ...BASE, openai_api_key: CLE, prompt: 'Dis "bonjour" \\ fin' }));
   controle('prompt avec guillemets : JSON valide', guillemets.messages[1].content.includes('"bonjour"'), true);

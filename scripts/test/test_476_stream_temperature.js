@@ -85,8 +85,19 @@ for (const nom of ['Anthropic Stream', 'OpenAI Stream', 'Mistral Stream', 'Gemin
   const avec = corpsDe(nom, REQUETE({ temperature: 0.2 }));
   verifier(`${nom} : aucune température quand l'appelant n'en demande pas`,
     lire(sans) === undefined, JSON.stringify(sans).slice(0, 120));
-  verifier(`${nom} : la température demandée est transmise`,
-    lire(avec) === 0.2, JSON.stringify(avec).slice(0, 120));
+  // ⚠️ `OpenAI Stream` ne transmet plus la température : depuis le 2026-12-18 la
+  // branche « modèle classique » est supprimée (elle envoyait `max_tokens` et
+  // `temperature`, refusés en 400 par tout modèle plus récent que l'ancienne liste
+  // blanche). Les autres fournisseurs, eux, la transmettent toujours.
+  if (nom === 'OpenAI Stream') {
+    verifier(`${nom} : la température n'est plus transmise`,
+      lire(avec) === undefined, JSON.stringify(avec).slice(0, 120));
+    verifier(`${nom} : le budget part en max_completion_tokens`,
+      JSON.stringify(avec).includes('max_completion_tokens'), JSON.stringify(Object.keys(avec)));
+  } else {
+    verifier(`${nom} : la température demandée est transmise`,
+      lire(avec) === 0.2, JSON.stringify(avec).slice(0, 120));
+  }
   verifier(`${nom} : le reste du corps est intact`,
     JSON.stringify(sans).includes('"model"') || JSON.stringify(sans).includes('"contents"'),
     JSON.stringify(Object.keys(sans)));
