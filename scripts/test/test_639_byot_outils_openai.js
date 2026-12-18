@@ -167,6 +167,39 @@ for (const o of OUTILS) {
   controle('la clé n\'est recopiée nulle part en aval', aval.includes('openaiApiKey'), false);
 }
 
+// ── Le registre doit POUVOIR annoncer la clé ───────────────────────────────
+// Convertir les nœuds ne suffit pas : si le registre publie un schéma VIDE, le modèle
+// ne sait pas qu'une clé est attendue, et MCP n'en envoie aucune — l'outil répond alors
+// le 400 de validation. Deux défauts qui se masquent l'un l'autre (azy.mcp, 2026-12-18).
+//
+// ⚠️ Le motif est RELU dans `Build Registry` au lieu d'être recopié : si le registre
+// change sa façon de lire les stickies, ce test tombe au lieu de rester vert sur une
+// copie périmée. Et `Build Registry` ne consulte que la PREMIÈRE sticky du tableau.
+console.log('\n── Le registre publie un schéma pour les trois outils');
+{
+  const reg = JSON.parse(fs.readFileSync(path.join(RACINE, 'workflows', 'MCP_-_Tools_-_Registry.json'), 'utf8'));
+  const src = reg.nodes.find(n => n.name === 'Build Registry').parameters.jsCode;
+  const litteral = /schemaMatch = stickyContent\.match\(\/(.*?)\/i\)/.exec(src);
+  controle('le motif InputSchema est bien lisible dans Build Registry', !!litteral, true);
+  const motif = new RegExp(litteral[1], 'i');
+
+  for (const o of OUTILS) {
+    const W = JSON.parse(fs.readFileSync(path.join(RACINE, 'workflows', `${o.stem}.json`), 'utf8'));
+    const premiere = W.nodes.find(n => String(n.type).endsWith('stickyNote'));
+    const m = motif.exec((premiere.parameters || {}).content || '');
+    controle(`${o.stem} : la 1re sticky porte un InputSchema`, !!m, true);
+    let schema = null;
+    try { schema = JSON.parse(m[1]); } catch (e) { schema = { erreur: e.message }; }
+    controle(`${o.stem} : le JSON du schéma est valide`, !schema.erreur, true);
+    controle(`${o.stem} : openai_api_key est REQUIS`,
+      (schema.required || []).includes('openai_api_key'), true);
+    controle(`${o.stem} : le champ métier reste requis`,
+      (schema.required || []).includes(o.champ), true);
+    controle(`${o.stem} : le schéma n'est plus vide`,
+      Object.keys(schema.properties || {}).length > 0, true);
+  }
+}
+
 // ── Discrimination : l'état d'AVANT doit échouer ────────────────────────────
 console.log('\n── Les contrôles discriminent');
 {
