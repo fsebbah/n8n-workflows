@@ -191,8 +191,15 @@ console.log('\n── Le registre publie un schéma pour les trois outils');
     let schema = null;
     try { schema = JSON.parse(m[1]); } catch (e) { schema = { erreur: e.message }; }
     controle(`${o.stem} : le JSON du schéma est valide`, !schema.erreur, true);
-    controle(`${o.stem} : openai_api_key est REQUIS`,
-      (schema.required || []).includes('openai_api_key'), true);
+    // ⚠️ RETOURNÉ le 2026-12-18, et il faut dire pourquoi : ce contrôle exigeait
+    // d'abord `openai_api_key` DANS `required`. C'était un défaut de sécurité que MCP a
+    // relevé — le schéma est ce que le MODÈLE voit et remplit. L'y laisser revenait à
+    // charger le modèle de fournir un secret qu'il n'a pas : il en inventerait un, ou
+    // recopierait une clé vue dans la conversation, qui partirait alors dans les
+    // arguments d'outil, les journaux et Langfuse. La clé arrive HORS du modèle, sous
+    // `plugin_context.api_keys.openai` (contrat azy.daily#791).
+    const nomsDeCle = JSON.stringify(schema).match(/api_key|apiKey|openai_api_key/gi) || [];
+    controle(`${o.stem} : AUCUN nom de clé dans le schéma publié`, nomsDeCle, []);
     controle(`${o.stem} : le champ métier reste requis`,
       (schema.required || []).includes(o.champ), true);
     controle(`${o.stem} : le schéma n'est plus vide`,
