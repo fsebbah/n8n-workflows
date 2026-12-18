@@ -107,7 +107,7 @@ console.log('\n2. ⚠️ NON-RÉGRESSION — l’appelant qui ne pose RIEN est i
   ok('la requête reste VALIDE', vi.valid === true,
      `errors = ${JSON.stringify(vi.errors)}`);
   egal('le fournisseur par défaut reste openai', vi.provider, 'openai');
-  egal('le modèle par défaut reste gpt-4o', vi.model, 'gpt-4o');
+  egal('le modèle par défaut est gpt-6-luna', vi.model, 'gpt-6-luna');
   egal('aucune erreur sur `model`', erreurModele(vi), []);
 }
 
@@ -118,10 +118,10 @@ console.log('\n3. ⚠️ NON-RÉGRESSION — openai EXPLICITE sans modèle garde
   const vi = valider(Object.assign({ provider: 'openai', openai_api_key: 'sk-oai' }, TEXTE));
   ok('la requête reste VALIDE', vi.valid === true,
      `errors = ${JSON.stringify(vi.errors)}`);
-  egal('le repli gpt-4o s’applique encore', vi.model, 'gpt-4o');
+  egal('le repli gpt-6-luna s’applique encore', vi.model, 'gpt-6-luna');
   // Et la casse ne doit pas faire basculer dans le refus.
   const maj = valider(Object.assign({ provider: 'OpenAI', openai_api_key: 'sk-oai' }, TEXTE));
-  ok('`OpenAI` en capitales garde le repli', maj.valid === true && maj.model === 'gpt-4o',
+  ok('`OpenAI` en capitales garde le repli', maj.valid === true && maj.model === 'gpt-6-luna',
      `valid=${maj.valid} model=${JSON.stringify(maj.model)}`);
 }
 
@@ -166,7 +166,7 @@ console.log('\n6. UN MODÈLE VIDE COMPTE COMME ABSENT, pas comme un identifiant'
   // Et côté openai, un modèle vide retombe sur le repli historique.
   const oai = valider(Object.assign(
     { provider: 'openai', model: '', openai_api_key: 'sk-oai' }, TEXTE));
-  egal('model "" + openai : repli gpt-4o', oai.model, 'gpt-4o');
+  egal('model "" + openai : repli gpt-6-luna', oai.model, 'gpt-6-luna');
   ok('model "" + openai : valide', oai.valid === true, JSON.stringify(oai.errors));
 }
 
@@ -192,12 +192,12 @@ console.log('\n8. LE MODE LOT SUIT LA MÊME RÈGLE QUE LE MODE SIMPLE');
   const ko = lot({ provider: 'anthropic', provider_api_key: 'k' });
   ok('lot + anthropic sans modèle : refusé', ko.valid === false,
      `valid=${ko.valid} model=${JSON.stringify(ko.model)}`);
-  ok('lot : aucun gpt-4o posé', !/gpt-4o/.test(JSON.stringify(ko.model)),
-     `model = ${JSON.stringify(ko.model)}`);
+  ok('lot : aucun modèle OpenAI posé sur anthropic',
+     !/gpt-/.test(JSON.stringify(ko.model)), `model = ${JSON.stringify(ko.model)}`);
 
   const defaut = lot({ openai_api_key: 'sk-oai' });
   ok('lot sans fournisseur : valide', defaut.valid === true, JSON.stringify(defaut.errors));
-  egal('lot sans fournisseur : gpt-4o', defaut.model, 'gpt-4o');
+  egal('lot sans fournisseur : gpt-6-luna', defaut.model, 'gpt-6-luna');
 
   const explicite = lot({ provider: 'mistral', model: 'mistral-large-latest', provider_api_key: 'k' });
   ok('lot + modèle explicite : valide', explicite.valid === true, JSON.stringify(explicite.errors));

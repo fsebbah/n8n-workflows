@@ -116,7 +116,7 @@ for (const [nom, wf] of [['worker', worker], ['façade', facade]]) {
   // (a) RÉTROCOMPATIBILITÉ — le comportement d'hier, à la nekuda près.
   const hier = vi({ text: 'שלום', openai_api_key: 'sk-oai' });
   egal(`[${nom}] sans provider, le défaut est openai`, hier.provider, 'openai');
-  egal(`[${nom}] sans model, le défaut est gpt-4o`, hier.model, 'gpt-4o');
+  egal(`[${nom}] sans model, le défaut est gpt-6-luna`, hier.model, 'gpt-6-luna');
   egal(`[${nom}] openai_api_key sert de clé`, hier.providerCle, 'sk-oai');
   egal(`[${nom}] l'appel historique reste valide`, hier.valid, true, JSON.stringify(hier.errors));
 

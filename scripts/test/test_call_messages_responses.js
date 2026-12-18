@@ -150,8 +150,20 @@ T('responses : pas de `messages`', false, 'messages' in b);
 T('responses : outil web_search', [{ type: 'web_search' }], b.tools);
 T('responses : pas de tool_choice forcé', false, 'tool_choice' in b);
 T('responses : raisonnement → plancher 1024, sans temperature', [1024, false], [b.max_output_tokens, 'temperature' in b]);
+// ⚠️ Le jeu d'essai n'a PAS d'`echantillonnage_refuse` — comme un appelant qui
+// n'aurait pas traversé Validate Input. Le garde-fou teste `=== false`, donc un
+// drapeau absent vaut « ne pas envoyer » : c'est le défaut sûr, et c'est ce test
+// qui l'a révélé (le premier jet utilisait `!flag` et laissait passer la valeur).
+T('responses : drapeau absent → temperature retenue', undefined, b.temperature);
 b = corpsDe('OpenAI Responses API', { ...D, raisonnement: false });
-T('responses : sans raisonnement → budget et temperature relayés', [300, 0.4], [b.max_output_tokens, b.temperature]);
+// ⚠️ 2026-12-18 : plus de branche « sans raisonnement ». Le plancher de 1024 et
+// l'absence de temperature valent pour tout modèle, le drapeau ne pilotant plus que
+// la charge de raisonnement elle-même.
+T('responses : sans raisonnement → plancher et temperature filtrée aussi',
+  [1024, undefined], [b.max_output_tokens, b.temperature]);
+// Et le seul cas où elle part : le drapeau dit explicitement que le modèle l'accepte.
+T('responses : echantillonnage_refuse false → temperature relayée', 0.4,
+  corpsDe('OpenAI Responses API', { ...D, echantillonnage_refuse: false }).temperature);
 T('responses : sans web_search → aucun outil', false, 'tools' in b);
 const img = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } };
 b = corpsDe('OpenAI Responses API', { ...D, messages: [

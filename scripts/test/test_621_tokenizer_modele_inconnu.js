@@ -121,11 +121,19 @@ const FR = 'Le texte francais sans parenthese ni accolade reste sur le ratio qua
     controle('gpt-4 : remaining_tokens = 8192 - jetons', r4.data.remaining_tokens, 8192 - r4.data.estimated_tokens);
     controle('gpt-4 : aucun avertissement', r4.data.warnings, []);
 
-    // Le défaut de Validate Input est gpt-4o : un appelant qui ne passe PAS de modèle doit
-    // donc rester dans le cas connu, sans avertissement. C'est le chemin le plus fréquent.
+    // 🔴 LE DÉFAUT N'EST PLUS DANS LA TABLE, ET C'EST ASSUMÉ (2026-12-18).
+    // `gpt-4o` étant retiré du parc, le repli est passé à `gpt-6-luna` — dont
+    // PERSONNE ne nous a donné la fenêtre de contexte. Inventer un nombre serait
+    // exactement le défaut que ce fichier combat : `fits_context` rendrait `true`
+    // sur une valeur fausse. Le comportement juste est donc l'aveu — `context_limit`
+    // nul et un avertissement MODELE_INCONNU — même pour notre propre défaut.
+    // ⚠️ Conséquence à connaître : sans `model`, l'outil ne garantit plus aucun
+    // budget. Le jour où la fenêtre de `gpt-6-luna` sera connue, l'ajouter à la
+    // table rétablira la garantie sans rien changer d'autre.
     const rDefaut = await compter(FR, undefined);
-    controle('sans `model` : repli gpt-4o, modèle CONNU, pas d\'avertissement',
-      [rDefaut.data.model, rDefaut.data.context_limit, rDefaut.data.warnings], ['gpt-4o', 128000, []]);
+    controle('sans `model` : repli gpt-6-luna, modèle INCONNU, avertissement franc',
+      [rDefaut.data.model, rDefaut.data.context_limit, rDefaut.data.warnings],
+      ['gpt-6-luna', null, ['MODELE_INCONNU']]);
 
     // Les 13 entrées de la table doivent toutes rester du côté « connu ».
     const TABLE = ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-4', 'gpt-3.5-turbo',

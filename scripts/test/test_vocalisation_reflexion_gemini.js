@@ -173,13 +173,16 @@ console.log('\n5. ⚠️⚠️ NON-RÉGRESSION — le chemin par DÉFAUT ne chan
   // trafic, l'invite est calibrée dessus, et le relais bascule en mode
   // raisonnement dès qu'on lui envoie `reasoning_effort` (il retire alors
   // `temperature` et OpenAI refuse le paramètre).
-  const vi = valider(openai('gpt-4o'));
+  const vi = valider(openai('gpt-6-luna'));
   egal('aucun effort inventé', vi.reasoningEffort, null);
   egal('aucun fragment inventé', vi.reasoningConfig, null);
   const c = corpsAppel(item(vi, 'טקסט קצר'));
   ok('aucun reasoning_effort dans le corps', c.reasoning_effort === undefined);
   ok('aucun reasoning_config dans le corps', c.reasoning_config === undefined);
-  egal('budget inchangé : plancher 1024, SANS marge', c.max_tokens, 1024);
+  // ⚠️ 2026-12-18 : la marge de 1024 vaut désormais pour TOUT modèle OpenAI, pas
+  // seulement ceux qu'une liste blanche de noms reconnaissait — sinon `gpt-6-luna`
+  // partait sans slack et le raisonnement tronquait le texte en silence (#706).
+  egal('plancher 1024 + marge de 1024 pour openai', c.max_tokens, 2048);
   egal('temperature préservée', c.temperature, 0.1);
 
   // Un modèle raisonnant d'OpenAI garde son effort ET sa marge de 1024 — chez lui

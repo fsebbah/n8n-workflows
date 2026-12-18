@@ -9,12 +9,16 @@
  * jsonBody extrait du JSON des workflows, avec la même découpe `{{ … }}` que
  * n8n — c'est le code importé qui est testé, pas une copie.
  *
- * La règle
- * --------
- * gpt-5*, o1*, o3*, o4* refusent `max_tokens` (400 « use max_completion_tokens »)
- * et toute `temperature` autre que 1 (400). Leur budget est partagé avec les
- * jetons de raisonnement : trop serré, il rend un texte VIDE en HTTP 200 — d'où
- * un plancher de 1024 sur `max_completion_tokens`.
+ * La règle (réécrite le 2026-12-18)
+ * ---------------------------------
+ * Il n'y a plus DEUX formes de corps selon le nom du modèle, mais UNE SEULE :
+ * `max_completion_tokens`, plancher 1024, sans `temperature`. La liste blanche
+ * (`gpt-5*`, `o1*`…) ne reconnaissait pas les modèles plus récents qu'elle et les
+ * renvoyait vers `max_tokens` — mesuré le 2026-12-18 sur `gpt-6-luna` : 400
+ * « 'max_tokens' is not supported with this model ». `gpt-5-mini` et `gpt-4o`
+ * étant retirés, la branche historique n'avait plus aucun modèle à servir.
+ * Le plancher de 1024 reste : le budget est partagé avec les jetons de
+ * raisonnement, et trop serré il rend un texte VIDE en HTTP 200.
  *
  * Ce que le test protège, nœud par nœud
  * -------------------------------------
@@ -126,16 +130,36 @@ for (const N of NOEUDS) {
   controle('le nœud existe', typeof actuel, 'string');
   if (typeof actuel !== 'string') continue;
 
-  const classique = N.corps('gpt-4o');
-  controle('gpt-4o : JSON valide', classique.erreur || null, null);
+  // ⚠️ LA BRANCHE « MODÈLE CLASSIQUE » N'EXISTE PLUS (décision du 2026-12-18).
+  // Ce test épinglait le corps historique au commit 70308c9b pour garantir qu'un
+  // modèle hors liste blanche gardait `max_tokens` + `temperature`. C'était la
+  // bonne garantie tant qu'un modèle classique existait. `gpt-5-mini` retiré
+  // (404) et `gpt-4o` retiré, la liste blanche ne protégeait plus personne : elle
+  // ne faisait que rater les modèles plus récients qu'elle, d'où le 400
+  // « use max_completion_tokens » mesuré sur `gpt-6-luna`. La garantie s'inverse
+  // donc : tout modèle, nommé ou pas, reçoit la forme moderne.
+  const classique = N.corps('gpt-6-luna');
+  controle('gpt-6-luna : JSON valide', classique.erreur || null, null);
+  const cc = classique.corps || {};
+  controle('gpt-6-luna : forme moderne, comme un modèle nommé',
+    ['max_tokens' in cc, 'temperature' in cc, cc.max_completion_tokens >= 1024],
+    [false, false, true]);
+  // Discrimination : le corps d'hier, relu par git, serait détecté comme fautif.
   if (N.corpsAvant) {
-    const ref = N.corpsAvant('gpt-4o');
-    controle(`gpt-4o : corps identique à ${AVANT}`, canonique(classique.corps), canonique(ref.corps));
+    const ref = N.corpsAvant('gpt-6-luna').corps || {};
+    // Le marqueur « avant » le plus sûr : le corps d'alors ignorait la forme
+    // moderne. Tous les nœuds ne posaient pas `max_tokens` au premier niveau —
+    // deux d'entre eux l'écrivaient en dur dans un gabarit JSON — donc c'est
+    // l'ABSENCE de `max_completion_tokens` qui discrimine, pas la présence de
+    // l'autre.
+    controle(`gpt-6-luna : le corps de ${AVANT} ignorait la forme moderne`,
+      'max_completion_tokens' in ref, false);
+    for (const [k, v] of Object.entries(N.historique)) {
+      controle(`gpt-6-luna : ${AVANT} envoyait bien ${k}=${v}`, ref[k], v);
+    }
   } else {
-    console.log(`  ⏭  ${AVANT} illisible (git absent ?) — comparaison historique sautée`);
+    console.log(`  ⏭  ${AVANT} illisible (git absent ?) — discrimination sautée`);
   }
-  for (const [k, v] of Object.entries(N.historique)) controle(`gpt-4o : ${k} conservé`, classique.corps && classique.corps[k], v);
-  controle('gpt-4o : pas de max_completion_tokens', !!classique.corps && 'max_completion_tokens' in classique.corps, false);
 
   for (const m of ['gpt-5', 'gpt-5-mini', 'gpt-5.6-luna', 'o3-mini', 'openai/gpt-5']) {
     const r = N.corps(m);
@@ -146,7 +170,7 @@ for (const N of NOEUDS) {
   const g5 = N.corps('gpt-5').corps || {};
   controle('gpt-5 : budget attendu', g5.max_completion_tokens, N.budget);
   controle('gpt-5 : modèle relayé', g5.model, 'gpt-5');
-  controle('gpt-5 : mêmes messages que gpt-4o', canonique(g5.messages), canonique(classique.corps && classique.corps.messages));
+  controle('gpt-5 : mêmes messages que gpt-6-luna', canonique(g5.messages), canonique(classique.corps && classique.corps.messages));
 
   if (N.avecGuillemets) {
     const r = resoudre(actuel, N.avecGuillemets('gpt-4o'));

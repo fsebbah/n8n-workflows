@@ -76,10 +76,19 @@ T('nom inconnu + reasoning:true → raisonne (parole de l’appelant)', true,
 v = D({ provider: 'openai', model: 'gpt-4.1-mini', reasoning: false });
 // azy.daily#411 : sans temperature dans la requête, le corps n'en porte plus — nous n'en
 // inventons plus (un 0.7 maison faisait tomber claude-opus-4-8 et claude-sonnet-5 en 400).
-T('gpt-4.1-mini + reasoning:false → corps classique, sans temperature inventée', [false, true, false],
-  [v.raisonnement, 'max_tokens' in corpsDe('OpenAI API', v), 'temperature' in corpsDe('OpenAI API', v)]);
-T('… mais une temperature demandée est transmise', 0.2,
+// ⚠️ Depuis le 2026-12-18, `raisonnement: false` ne ramène plus `max_tokens` : la
+// branche historique est supprimée (elle rendait 400 sur tout modèle plus récent que
+// l'ancienne liste blanche). Le drapeau ne pilote plus que la charge de raisonnement.
+T('gpt-4.1-mini + reasoning:false → forme moderne quand même', [false, false, true],
+  [v.raisonnement, 'max_tokens' in corpsDe('OpenAI API', v),
+   corpsDe('OpenAI API', v).max_completion_tokens >= 1024]);
+// Et la temperature suit le modèle, pas le drapeau : `gpt-4.1-mini` n'a jamais été
+// mesuré comme l'acceptant, donc elle n'est pas envoyée — l'appelant est averti par
+// `Signal filtre domaines`. Seul `gpt-4o-mini` la garde (mesuré, azy.daily#411).
+T('… une temperature demandée n\'est PAS envoyée à un modèle non mesuré', undefined,
   corpsDe('OpenAI API', D({ provider: 'openai', model: 'gpt-4.1-mini', temperature: 0.2 })).temperature);
+T('… mais elle l\'est pour gpt-4o-mini', 0.2,
+  corpsDe('OpenAI API', D({ provider: 'openai', model: 'gpt-4o-mini', temperature: 0.2 })).temperature);
 
 console.log('\n3. OpenAI chat/completions : fragment tel quel, tier relayé');
 c = corpsDe('OpenAI API', D({ provider: 'openai', model: 'gpt-5.6-luna', reasoning_config: { reasoning_effort: 'none' }, service_tier: 'flex' }));
