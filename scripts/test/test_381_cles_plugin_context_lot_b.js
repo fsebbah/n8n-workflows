@@ -122,7 +122,21 @@ const toutesCles = [...Object.values(EXPL), ...Object.values(PLUG), ...Object.va
 const contientCle = (v, cles = toutesCles) => { const s = JSON.stringify(v === undefined ? null : v); return cles.some(c => s.includes(c)); };
 
 /** Contrôles communs : ni nouveau $env, ni credential, pas de retour d'activeVersion. */
-function hygiene(wf, av) {
+/** Un chemin de `depart` a `arrivee` existe-t-il encore en suivant les sorties main ? */
+function atteint(W, depart, arrivee) {
+  const vus = new Set([depart]);
+  const file = [depart];
+  while (file.length) {
+    const n = file.shift();
+    if (n === arrivee) return true;
+    for (const outs of ((W.connections[n] || {}).main || [])) {
+      for (const c of (outs || [])) if (!vus.has(c.node)) { vus.add(c.node); file.push(c.node); }
+    }
+  }
+  return false;
+}
+
+function hygiene(wf, av, opts = {}) {
   const compte = (s, re) => (s.match(re) || []).length;
   controle('aucune credential n8n sur les nœuds', wf.W.nodes.filter(n => n.credentials).map(n => n.name), []);
   if (!av) { console.log(`  ⏭  ${AVANT} illisible — comparaisons historiques sautées`); return; }
@@ -148,8 +162,14 @@ function hygiene(wf, av) {
   // TOUJOURS le repli qui s'applique, et c'est lui qu'il faut lire. À signaler à MCP :
   // écrire un hôte en dur dans la charge Qdrant est ce qui a tué l'ancien registre
   // `mcp-registry` en 401 — l'hôte joignable est celui de l'en-tête Host.
+  // ⚠️ `N8N_WEBHOOK_SECRET` et `N8N_API_KEY` sont NOS secrets d'infra, pas des clés
+  // de fournisseur : les lire en $env est la règle même, pas une entorse au BYOT.
+  // Le motif seul ne sait pas les distinguer — il classait le secret de signature
+  // en « clé de fournisseur » et aurait donc interdit de signer les rappels (#638).
+  const SECRETS_INTERNES = ['$env.N8N_WEBHOOK_SECRET', '$env.N8N_API_KEY'];
   const clesEnv = (x) => (sansSnapshot(x).match(/\$env\.([A-Z_0-9]+)/g) || [])
-    .filter((v) => /API_KEY|TOKEN|SECRET|PASSWORD/.test(v)).sort();
+    .filter((v) => /API_KEY|TOKEN|SECRET|PASSWORD/.test(v))
+    .filter((v) => !SECRETS_INTERNES.includes(v)).sort();
   controle(`clés de fournisseur en $env identiques à ${AVANT}`, clesEnv(wf), clesEnv(av));
   // Les $env d'INFRA restent surveillés, mais nommément : ce qui s'ajoute doit être
   // décidé, pas découvert.
@@ -171,7 +191,18 @@ function hygiene(wf, av) {
   // elle fait rendre à `grep`/`sed` l'ANCIEN câblage.
   controle('activeVersion absente (retirée volontairement du dépôt)',
            wf.W.activeVersion === undefined, true);
-  controle(`connexions identiques à ${AVANT}`, wf.W.connections, av.W.connections);
+  // ⚠️ Figer l'objet `connections` entier interdit TOUTE extension, même décidée.
+  // Quand une branche est ajoutée volontairement (raison nommée), l'invariant qui
+  // reste est que les chemins de bout en bout d'AVANT sont toujours parcourables :
+  // ça laisse passer un ajout et ça attrape toujours un débranchement.
+  if (opts.cablageEtendu) {
+    controle(`chemins de bout en bout préservés depuis ${AVANT} (${opts.cablageEtendu})`,
+             (opts.chemins || []).filter(([d, a]) => !atteint(wf.W, d, a)), []);
+    controle(`chemins d'AVANT tous parcourables à ${AVANT} aussi (le contrôle discrimine)`,
+             (opts.chemins || []).filter(([d, a]) => !atteint(av.W, d, a) && a !== opts.ajoute), []);
+  } else {
+    controle(`connexions identiques à ${AVANT}`, wf.W.connections, av.W.connections);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -327,10 +358,23 @@ console.log('\n4. MCP - Transcriber (google)');
 {
   const wf = charger('MCP_-_Transcriber');
   const av = chargerAvant('MCP_-_Transcriber');
-  hygiene(wf, av);
+  hygiene(wf, av, {
+    cablageEtendu: 'mode différé azy.daily#638',
+    ajoute: 'Envoyer le rappel',
+    chemins: [['Webhook', 'Respond'], ['Webhook', 'Respond Error'],
+              ['Valid?', 'Transcribe (Gemini)'], ['Transcribe (Gemini)', 'Respond'],
+              ['Webhook', 'Envoyer le rappel']],
+  });
   const BASE = { videoUrl: 'https://www.youtube.com/watch?v=x', provider: 'google', model: 'gemini-3.6-flash' };
   const valider = (w, body, env = {}) => execCode(w, 'Validate Input', { json: { body }, env });
-  const cle = (w, body) => enTete(w, 'Transcribe (Gemini)', 'x-goog-api-key', { json: valider(w, body) });
+  // ⚠️ Depuis #638, l'en-tête lit `$('Validate Input')` et non `$json` : en mode
+  // différé l'item d'entrée vient de « Répondre 202 » et ne porte pas la clé.
+  // Le résolveur doit donc servir ce nœud amont, sinon il lève.
+  const cle = (w, body) => {
+    const amont = valider(w, body);
+    return enTete(w, 'Transcribe (Gemini)', 'x-goog-api-key',
+                  { json: amont, noeuds: { 'Validate Input': amont } });
+  };
 
   controle('(a) api_key seule → x-goog-api-key explicite', cle(wf, { ...BASE, api_key: EXPL.google }), EXPL.google);
   controle('(a) context.api_key seule → explicite', cle(wf, { ...BASE, context: { api_key: EXPL.google } }), EXPL.google);
@@ -345,6 +389,22 @@ console.log('\n4. MCP - Transcriber (google)');
     [/api_key requise/.test(msg), msg.includes('plugin_context.api_keys.google')], [true, true]);
   if (av) controle(`(d) aucune clé → invalide aussi à ${AVANT}`, valider(av, { ...BASE }).valide, false);
   controle('(d) plugin_context vers un autre fournisseur → invalide', valider(wf, { ...BASE, ...plugin({ openai: PLUG.openai }) }).valide, false);
+
+  // Le secret de signature est lu, et lu SEULEMENT par les deux nœuds qui en ont
+  // besoin : celui qui signe et le garde-fou qui refuse de signer sans lui.
+  // Les stickies sont exclus : documenter le nom du secret n'est pas le lire.
+  const lecteursDuSecret = wf.W.nodes
+    .filter((n) => !n.type.endsWith('stickyNote'))
+    .filter((n) => JSON.stringify(n.parameters || {}).includes('N8N_WEBHOOK_SECRET'))
+    .map((n) => n.name).sort();
+  controle('N8N_WEBHOOK_SECRET nommé par le signataire, son garde-fou et son refus, rien d\'autre',
+    lecteursDuSecret, ['Erreur — secret absent', 'Secret configuré ?', 'Signer le rappel']);
+  // Ce qui importe vraiment : la VALEUR du secret ne part jamais vers l'appelant.
+  const envoi = wf.W.nodes.find((n) => n.name === 'Envoyer le rappel');
+  controle('le secret n\'apparaît ni dans les en-têtes ni dans le corps du rappel', false,
+    JSON.stringify(envoi.parameters).includes('N8N_WEBHOOK_SECRET'));
+  controle('aucun repli littéral sur le secret', false,
+    /default-secret|'secret'|changeme/.test(JSON.stringify(wf.W.nodes.map((n) => n.parameters))));
 
   const amont = valider(wf, { ...BASE, ...plugin({ google: PLUG.google }) });
   const ok = execCode(wf, 'Format Response', {

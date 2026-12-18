@@ -4,7 +4,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## MCP - Transcriber\n\n`POST /webhook/video-transcription`\n\nTranscrit une vidéo via **Gemini**, qui ingère l'URL YouTube nativement :\nrien n'est téléchargé, ni par n8n ni par l'appelant.\n\n### Corps\n\n```jsonc\n{\n  \"videoUrl\": \"https://www.youtube.com/watch?v=...\",  // ou videoBase64 + videoMimeType\n  \"provider\": \"google\",              // seul google ingère une URL vidéo\n  \"model\":    \"gemini-3.6-flash\",    // reçu, jamais deviné — cf. azy.daily#329\n  \"api_key\":  \"...\",                 // REQUISE — fournie par l'appelant, aucun repli d'environnement\n  // à défaut : plugin_context.api_keys.google, injectée par MCP (azy.daily#381)\n  \"content\":  \"...\",                 // la consigne ; à défaut, celle de `operation`\n  \"operation\": \"transcribe\",         // identifySpeakers | extractOcr | analyzeScene | extractSlides\n  \"language\": \"fr\",\n  \"startTime\": \"00:08\", \"endTime\": 42   // bornage facultatif : réduit le coût d'autant\n}\n```\n\n### Coût\n\nMesuré le 2026-09-04 : **88 jetons par seconde de vidéo**, linéaire\n(19 s → 1 676 jetons ; 8 s → 705). Une heure ≈ 317 k jetons ≈ 0,48 $ en\nentrée sur Gemini 3.6 Flash. `startTime`/`endTime` divisent la facture\ndans la même proportion.\n\n### Réponse\n\n`success`, `transcript`, et un `usage` conforme à azy.daily#287 — avec\n`prompt_tokens_by_modality` qui isole les jetons **vidéo** des jetons texte.\n\n⚠️ Le statut réel est lu même quand n8n ne l'émet pas (azy.daily#442) :\naucun échec ne peut plus sortir en `200` avec un corps vide (#467).\n",
+        "content": "## MCP - Transcriber\n\n`POST /webhook/video-transcription`\n\nTranscrit une vidéo via **Gemini**, qui ingère l'URL YouTube nativement :\nrien n'est téléchargé, ni par n8n ni par l'appelant.\n\n### Corps\n\n```jsonc\n{\n  \"videoUrl\": \"https://www.youtube.com/watch?v=...\",  // ou videoBase64 + videoMimeType\n  \"provider\": \"google\",              // seul google ingère une URL vidéo\n  \"model\":    \"gemini-3.6-flash\",    // reçu, jamais deviné — cf. azy.daily#329\n  \"api_key\":  \"...\",                 // REQUISE — fournie par l'appelant, aucun repli d'environnement\n  // à défaut : plugin_context.api_keys.google, injectée par MCP (azy.daily#381)\n  \"content\":  \"...\",                 // la consigne ; à défaut, celle de `operation`\n  \"operation\": \"transcribe\",         // identifySpeakers | extractOcr | analyzeScene | extractSlides\n  \"language\": \"fr\",\n  \"startTime\": \"00:08\", \"endTime\": 42   // bornage facultatif : réduit le coût d'autant\n}\n```\n\n### Coût\n\nMesuré le 2026-09-04 : **88 jetons par seconde de vidéo**, linéaire\n(19 s → 1 676 jetons ; 8 s → 705). Une heure ≈ 317 k jetons ≈ 0,48 $ en\nentrée sur Gemini 3.6 Flash. `startTime`/`endTime` divisent la facture\ndans la même proportion.\n\n### Mode différé (azy.daily#638)\n\nSi le corps porte un `callback_url`, le webhook répond **`202`** immédiatement\n(`{success, status: \"processing\", job_id}`), puis transcrit et **rappelle**\nl'appelant. `job_id` et `callback_url` étaient déjà envoyés par chat.api ;\nce workflow les ignorait avant le 18/12.\n\n```jsonc\n{\n  \"job_id\": \"...\",\n  \"callback_url\": \"https://.../video/callback?...\",\n  \"media_resolution\": \"MEDIA_RESOLUTION_LOW\"   // relayée telle quelle à Gemini\n}\n```\n\nLe rappel est signé : `X-N8N-Signature` = HMAC-SHA256 **hexadécimal nu** du\ncorps, `X-Signature-Algorithm: hmac-sha256`. ⚠️ Les octets signés SONT les\noctets envoyés. Sans `N8N_WEBHOOK_SECRET`, l'envoi est refusé — jamais de\nrepli sur un secret littéral.\n\n`Envoyer le rappel` reprend **3 fois, espacées de 5 s**, successives et jamais\nen parallèle (l'api n'a pas de verrou tant que `chat.api#3615` n'est pas\ndéployée). Un échec final est **nommé** : `JOB_NOT_FOUND` (404, définitif),\n`CALLBACK_FAILED` (refus temporaire), `CALLBACK_UNREACHABLE` (transport).\n\n### Réponse\n\n`success`, `transcript`, et un `usage` conforme à azy.daily#287 — avec\n`prompt_tokens_by_modality` qui isole les jetons **vidéo** des jetons texte.\n\n`finish_reason` est au **premier niveau**, toujours. `MAX_TOKENS` donne\n`truncated: true` et un `warning` lisible : une transcription tronquée sort\nen `200` avec un `transcript` non vide, rien d'autre ne le signalerait.\n\n⚠️ Le statut réel est lu même quand n8n ne l'émet pas (azy.daily#442) :\naucun échec ne peut plus sortir en `200` avec un corps vide (#467).\n",
         "height": 700,
         "width": 450,
         "color": 6
@@ -37,7 +37,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// ============================================================\n// MCP - Transcriber : provider / modele / cle / contenu recus,\n// jamais devines. Cf. azy.daily#295 §1 et #329.\n// ============================================================\nconst input = $input.first().json;\nconst body  = input.body || input;\nconst ctx   = body.context || {};\n\nconst lire = (...cles) => {\n  for (const c of cles) {\n    const v = ctx[c] !== undefined ? ctx[c] : body[c];\n    if (v !== undefined && v !== null && v !== '') return v;\n  }\n  return undefined;\n};\n\nconst erreurs = [];\n\n// --- le quatuor parametre ---\nconst provider = String(lire('provider') || 'google').toLowerCase();\nconst model    = lire('model', 'llm') || 'gemini-3.6-flash';\n// La cle est FOURNIE PAR L APPELANT (chat.api l injecte). Aucun repli sur\n// l environnement : une cle systeme dormante contournerait silencieusement\n// la facturation de l api, qui debite sur la cle qu elle a injectee.\n// Puis la cle qu injecte MCP hors des parametres visibles du LLM :\n// plugin_context.api_keys.google (azy.daily#381). La cle explicite prime.\nconst apiKey   = lire('api_key', 'apiKey', 'google_api_key') || body.plugin_context?.api_keys?.google || '';\nconst contenu  = lire('content', 'prompt', 'customInstructions') || '';\n\n// --- la video ---\nconst videoUrl    = lire('videoUrl', 'video_url', 'url') || '';\nconst videoBase64 = lire('videoBase64', 'video_base64') || '';\nconst mimeType    = lire('videoMimeType', 'video_mime_type') || 'video/mp4';\n\n// --- le reste ---\nconst operation  = lire('operation') || 'transcribe';\nconst langue     = lire('language', 'outputLanguage') || 'auto';\nconst debut      = lire('startTime', 'start_offset');\nconst fin        = lire('endTime', 'end_offset');\nconst maxTokens  = parseInt(lire('max_tokens', 'maxOutputTokens') || 16384, 10);\nconst temperature = parseFloat(lire('temperature') ?? 0);\n\n// --- tracage (jamais bloquant) ---\nconst userId  = lire('user_id')  || null;\nconst guildId = lire('guild_id') || null;\n\nif (!videoUrl && !videoBase64) erreurs.push('videoUrl ou videoBase64 requis');\nif (!apiKey) erreurs.push('api_key requise dans le corps (ou plugin_context.api_keys.google) : la cle est fournie par appelant');\nif (provider !== 'google') {\n  erreurs.push('provider \"' + provider + '\" non supporte : seul google ingere une URL video nativement');\n}\n// On NE valide PAS le nom du modele : il est recu, pas devine (#295 §1).\n\nif (erreurs.length > 0) {\n  return [{ json: { valide: false, statut: 400, erreurs, user_id: userId, guild_id: guildId } }];\n}\n\n// --- consigne par defaut, ecrasee par `content` si fourni ---\nconst CONSIGNES = {\n  transcribe:\n    'Transcris integralement la parole de cette video. Rends le texte seul, sans commentaire, ' +\n    'en horodatant chaque prise de parole au format [MM:SS].',\n  identifySpeakers:\n    'Identifie les intervenants de cette video et attribue chaque prise de parole, au format [MM:SS] Locuteur : texte.',\n  extractOcr:\n    'Releve tout texte visible a image dans cette video, horodate au format [MM:SS].',\n  analyzeScene:\n    'Decris les scenes successives de cette video, horodatees au format [MM:SS].',\n  extractSlides:\n    'Restitue le contenu des diapositives affichees dans cette video, horodatees au format [MM:SS].',\n};\nlet consigne = contenu || CONSIGNES[operation] || CONSIGNES.transcribe;\nif (langue && langue !== 'auto') {\n  consigne += '\\nRedige la reponse en langue \"' + langue + '\".';\n}\n\n// --- partie video : URL distante (Google va la chercher) ou base64 televerse ---\nconst partieVideo = videoBase64\n  ? { inline_data: { mime_type: mimeType, data: videoBase64 } }\n  : { file_data: { file_uri: videoUrl } };\n\n// --- bornage temporel : mesure le 2026-09-04, 8 s sur 19 s = 705 jetons contre 1676 ---\nconst secondes = (v) => {\n  if (v === undefined || v === null || v === '') return undefined;\n  if (typeof v === 'number') return Math.max(0, Math.trunc(v));\n  const p = String(v).split(':').map(Number);\n  if (p.some(isNaN)) return undefined;\n  if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];\n  if (p.length === 2) return p[0] * 60 + p[1];\n  return Math.max(0, Math.trunc(p[0]));\n};\nconst sDebut = secondes(debut);\nconst sFin   = secondes(fin);\nif (!videoBase64 && (sDebut !== undefined || sFin !== undefined)) {\n  partieVideo.video_metadata = {};\n  if (sDebut !== undefined) partieVideo.video_metadata.start_offset = { seconds: sDebut };\n  if (sFin   !== undefined) partieVideo.video_metadata.end_offset   = { seconds: sFin };\n}\n\nconst corps = {\n  contents: [{ role: 'user', parts: [partieVideo, { text: consigne }] }],\n  generationConfig: { maxOutputTokens: maxTokens, temperature },\n};\n\nreturn [{ json: {\n  valide: true,\n  provider, model, api_key: apiKey,\n  operation, langue, corps,\n  source: videoBase64 ? 'base64' : 'url',\n  video_url: videoUrl || null,\n  user_id: userId, guild_id: guildId,\n  debut_ms: Date.now(),\n} }];"
+        "jsCode": "// ============================================================\n// MCP - Transcriber : provider / modele / cle / contenu recus,\n// jamais devines. Cf. azy.daily#295 §1 et #329.\n// ============================================================\nconst input = $input.first().json;\nconst body  = input.body || input;\nconst ctx   = body.context || {};\n\nconst lire = (...cles) => {\n  for (const c of cles) {\n    const v = ctx[c] !== undefined ? ctx[c] : body[c];\n    if (v !== undefined && v !== null && v !== '') return v;\n  }\n  return undefined;\n};\n\nconst erreurs = [];\n\n// --- le quatuor parametre ---\nconst provider = String(lire('provider') || 'google').toLowerCase();\nconst model    = lire('model', 'llm') || 'gemini-3.6-flash';\n// La cle est FOURNIE PAR L APPELANT (chat.api l injecte). Aucun repli sur\n// l environnement : une cle systeme dormante contournerait silencieusement\n// la facturation de l api, qui debite sur la cle qu elle a injectee.\n// Puis la cle qu injecte MCP hors des parametres visibles du LLM :\n// plugin_context.api_keys.google (azy.daily#381). La cle explicite prime.\nconst apiKey   = lire('api_key', 'apiKey', 'google_api_key') || body.plugin_context?.api_keys?.google || '';\nconst contenu  = lire('content', 'prompt', 'customInstructions') || '';\n\n// --- la video ---\nconst videoUrl    = lire('videoUrl', 'video_url', 'url') || '';\nconst videoBase64 = lire('videoBase64', 'video_base64') || '';\nconst mimeType    = lire('videoMimeType', 'video_mime_type') || 'video/mp4';\n\n// --- le reste ---\nconst operation  = lire('operation') || 'transcribe';\nconst langue     = lire('language', 'outputLanguage') || 'auto';\nconst debut      = lire('startTime', 'start_offset');\nconst fin        = lire('endTime', 'end_offset');\nconst maxTokens  = parseInt(lire('max_tokens', 'maxOutputTokens') || 16384, 10);\nconst temperature = parseFloat(lire('temperature') ?? 0);\n\n// --- tracage (jamais bloquant) ---\nconst userId  = lire('user_id')  || null;\nconst guildId = lire('guild_id') || null;\n\n// --- mode differe (azy.daily#638) : l appelant fournit job_id ET callback_url ---\n// Les deux etaient DEJA dans le corps recu (mesure du 2026-12-12 sur les\n// executions 1408892 et suivantes) et ce noeud les ignorait.\nconst jobId       = lire('job_id', 'jobId') || null;\nconst callbackUrl = lire('callback_url', 'callbackUrl') || null;\n// Resolution media : RELAYEE telle que recue, jamais deduite — meme regle que\n// le modele (#295 §1). Google l attend dans generationConfig.mediaResolution.\nconst mediaResolution = lire('media_resolution', 'mediaResolution') || null;\n\nif (!videoUrl && !videoBase64) erreurs.push('videoUrl ou videoBase64 requis');\nif (!apiKey) erreurs.push('api_key requise dans le corps (ou plugin_context.api_keys.google) : la cle est fournie par appelant');\nif (provider !== 'google') {\n  erreurs.push('provider \"' + provider + '\" non supporte : seul google ingere une URL video nativement');\n}\n// On NE valide PAS le nom du modele : il est recu, pas devine (#295 §1).\n\nif (erreurs.length > 0) {\n  // Le refus part en 400 AVANT tout 202 : l appelant n a rien a attendre.\n  return [{ json: { valide: false, statut: 400, erreurs, job_id: jobId,\n                    user_id: userId, guild_id: guildId } }];\n}\n\n// --- consigne par defaut, ecrasee par `content` si fourni ---\nconst CONSIGNES = {\n  transcribe:\n    'Transcris integralement la parole de cette video. Rends le texte seul, sans commentaire, ' +\n    'en horodatant chaque prise de parole au format [MM:SS].',\n  identifySpeakers:\n    'Identifie les intervenants de cette video et attribue chaque prise de parole, au format [MM:SS] Locuteur : texte.',\n  extractOcr:\n    'Releve tout texte visible a image dans cette video, horodate au format [MM:SS].',\n  analyzeScene:\n    'Decris les scenes successives de cette video, horodatees au format [MM:SS].',\n  extractSlides:\n    'Restitue le contenu des diapositives affichees dans cette video, horodatees au format [MM:SS].',\n};\nlet consigne = contenu || CONSIGNES[operation] || CONSIGNES.transcribe;\nif (langue && langue !== 'auto') {\n  consigne += '\\nRedige la reponse en langue \"' + langue + '\".';\n}\n\n// --- partie video : URL distante (Google va la chercher) ou base64 televerse ---\nconst partieVideo = videoBase64\n  ? { inline_data: { mime_type: mimeType, data: videoBase64 } }\n  : { file_data: { file_uri: videoUrl } };\n\n// --- bornage temporel : mesure le 2026-09-04, 8 s sur 19 s = 705 jetons contre 1676 ---\nconst secondes = (v) => {\n  if (v === undefined || v === null || v === '') return undefined;\n  if (typeof v === 'number') return Math.max(0, Math.trunc(v));\n  const p = String(v).split(':').map(Number);\n  if (p.some(isNaN)) return undefined;\n  if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];\n  if (p.length === 2) return p[0] * 60 + p[1];\n  return Math.max(0, Math.trunc(p[0]));\n};\nconst sDebut = secondes(debut);\nconst sFin   = secondes(fin);\nif (!videoBase64 && (sDebut !== undefined || sFin !== undefined)) {\n  partieVideo.video_metadata = {};\n  if (sDebut !== undefined) partieVideo.video_metadata.start_offset = { seconds: sDebut };\n  if (sFin   !== undefined) partieVideo.video_metadata.end_offset   = { seconds: sFin };\n}\n\nconst corps = {\n  contents: [{ role: 'user', parts: [partieVideo, { text: consigne }] }],\n  generationConfig: { maxOutputTokens: maxTokens, temperature },\n};\nif (mediaResolution) {\n  corps.generationConfig.mediaResolution = String(mediaResolution).toUpperCase();\n}\n\nreturn [{ json: {\n  valide: true,\n  provider, model, api_key: apiKey,\n  operation, langue, corps,\n  source: videoBase64 ? 'base64' : 'url',\n  video_url: videoUrl || null,\n  job_id: jobId,\n  callback_url: callbackUrl,\n  media_resolution: mediaResolution,\n  user_id: userId, guild_id: guildId,\n  debut_ms: Date.now(),\n} }];"
       },
       "id": "validate-input",
       "name": "Validate Input",
@@ -82,15 +82,15 @@
     },
     {
       "parameters": {
-        "jsCode": "// ============================================================\n// Lecture du VRAI statut. `fullResponse + neverError` couvre les\n// erreurs HTTP ; `onError` couvre les pannes de transport, qui\n// n emettent PAS de statusCode. Cf. azy.daily#442 et n8n-workflows#467.\n// ============================================================\nconst entree = $input.first().json;\nconst amont  = $('Validate Input').first().json;\n\nlet statut = entree.statusCode;\nif (statut === undefined) {\n  const brut = String(entree?.error?.message || entree?.message || '');\n  const m = brut.match(/(\\d{3})\\s*-\\s*/);\n  statut = m ? parseInt(m[1], 10) : ((entree?.error || entree?.code) ? 502 : 200);\n}\n\nconst charge = entree.body !== undefined ? entree.body : entree;\n\nif (statut >= 400 || !charge || charge.error) {\n  const msg = charge?.error?.message || entree?.error?.message || entree?.message || 'echec amont';\n  return [{ json: {\n    success: false,\n    statut,\n    error: { code: statut, message: String(msg).slice(0, 500), status: charge?.error?.status || 'UPSTREAM_ERROR' },\n    provider: amont.provider, model: amont.model, operation: amont.operation,\n  } }];\n}\n\nconst cand = (charge.candidates || [])[0];\nconst texte = ((cand?.content?.parts) || []).map((p) => p.text || '').join('').trim();\n\nif (!texte) {\n  const motif = cand?.finishReason || 'REPONSE_VIDE';\n  return [{ json: {\n    success: false,\n    statut: 502,\n    error: { code: 502, message: 'Gemini a repondu sans texte (finishReason=' + motif + ')', status: 'EMPTY_RESPONSE' },\n    provider: amont.provider, model: amont.model, operation: amont.operation,\n  } }];\n}\n\n// usage : convention arretee en azy.daily#287/#295, plus le detail par modalite\nconst u = charge.usageMetadata || {};\nconst parModalite = {};\nfor (const d of (u.promptTokensDetails || [])) {\n  if (d && d.modality) parModalite[String(d.modality).toLowerCase()] = d.tokenCount || 0;\n}\n\nreturn [{ json: {\n  success: true,\n  statut: 200,\n  provider: amont.provider,\n  // `model` = le modele REELLEMENT servi, lu dans modelVersion. Un alias est\n  // resolu par Google : gemini-flash-latest -> gemini-3.8-flash (mesure du\n  // 2026-09-04). Reemettre le modele demande rendrait aveugle tout controle\n  // de facturation en aval, qui comparerait un echo de sa propre requete.\n  model: charge.modelVersion || amont.model,\n  model_requested: amont.model,\n  operation: amont.operation,\n  language: amont.langue,\n  source: amont.source,\n  video_url: amont.video_url,\n  transcript: texte,\n  data: { transcript: texte },\n  usage: {\n    prompt_tokens: u.promptTokenCount || 0,\n    completion_tokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0),\n    total_tokens: u.totalTokenCount || 0,\n    cache_read_input_tokens: u.cachedContentTokenCount || 0,\n    cache_creation_input_tokens: 0,\n    reasoning_tokens: u.thoughtsTokenCount || 0,\n    prompt_tokens_by_modality: parModalite,\n  },\n  duree_ms: Date.now() - (amont.debut_ms || Date.now()),\n  user_id: amont.user_id,\n  guild_id: amont.guild_id,\n} }];"
+        "jsCode": "// ============================================================\n// Lecture du VRAI statut. `fullResponse + neverError` couvre les\n// erreurs HTTP ; `onError` couvre les pannes de transport, qui\n// n emettent PAS de statusCode. Cf. azy.daily#442 et n8n-workflows#467.\n// ============================================================\nconst entree = $input.first().json;\nconst amont  = $('Validate Input').first().json;\n\nlet statut = entree.statusCode;\nif (statut === undefined) {\n  const brut = String(entree?.error?.message || entree?.message || '');\n  const m = brut.match(/(\\d{3})\\s*-\\s*/);\n  statut = m ? parseInt(m[1], 10) : ((entree?.error || entree?.code) ? 502 : 200);\n}\n\nconst charge = entree.body !== undefined ? entree.body : entree;\n\nif (statut >= 400 || !charge || charge.error) {\n  const msg = charge?.error?.message || entree?.error?.message || entree?.message || 'echec amont';\n  return [{ json: {\n    success: false,\n    statut,\n    error: { code: statut, message: String(msg).slice(0, 500), status: charge?.error?.status || 'UPSTREAM_ERROR' },\n    provider: amont.provider, model: amont.model, operation: amont.operation,\n    finish_reason: null,\n    job_id: amont.job_id || null,\n    callback_url: amont.callback_url || null,\n  } }];\n}\n\nconst cand = (charge.candidates || [])[0];\nconst texte = ((cand?.content?.parts) || []).map((p) => p.text || '').join('').trim();\n\nif (!texte) {\n  const motif = cand?.finishReason || 'REPONSE_VIDE';\n  return [{ json: {\n    success: false,\n    statut: 502,\n    error: { code: 502, message: 'Gemini a repondu sans texte (finishReason=' + motif + ')', status: 'EMPTY_RESPONSE' },\n    provider: amont.provider, model: amont.model, operation: amont.operation,\n    finish_reason: cand?.finishReason || null,\n    job_id: amont.job_id || null,\n    callback_url: amont.callback_url || null,\n  } }];\n}\n\n// ============================================================\n// finish_reason AU PREMIER NIVEAU, toujours — contrat arrete avec l api\n// (azy.daily#638). Un texte tronque sort en 200 avec un transcript non vide :\n// sans ce champ, rien en aval ne peut savoir qu il manque la fin. MAX_TOKENS\n// donne `truncated`, les autres motifs un avertissement lisible.\n// ============================================================\nconst motifFin = cand?.finishReason || null;\nconst tronque = motifFin === 'MAX_TOKENS';\nconst AVERTISSEMENTS = {\n  MAX_TOKENS: 'transcription TRONQUEE — le plafond max_tokens a ete atteint avant la fin de la video',\n  SAFETY: 'reponse ecourtee par les filtres de securite de Gemini',\n  RECITATION: 'reponse ecourtee par le filtre de recitation de Gemini',\n  PROHIBITED_CONTENT: 'reponse ecourtee par le filtre de contenu de Gemini',\n  SPII: 'reponse ecourtee par le filtre de donnees personnelles de Gemini',\n  LANGUAGE: 'langue non prise en charge par le modele',\n  OTHER: 'Gemini a interrompu la generation sans motif nomme',\n};\nconst avertissement = (motifFin && motifFin !== 'STOP')\n  ? (AVERTISSEMENTS[motifFin] || ('generation interrompue sur finishReason=' + motifFin))\n  : null;\n\n// usage : convention arretee en azy.daily#287/#295, plus le detail par modalite\nconst u = charge.usageMetadata || {};\nconst parModalite = {};\nfor (const d of (u.promptTokensDetails || [])) {\n  if (d && d.modality) parModalite[String(d.modality).toLowerCase()] = d.tokenCount || 0;\n}\n\nreturn [{ json: {\n  success: true,\n  statut: 200,\n  provider: amont.provider,\n  // `model` = le modele REELLEMENT servi, lu dans modelVersion. Un alias est\n  // resolu par Google : gemini-flash-latest -> gemini-3.8-flash (mesure du\n  // 2026-09-04). Reemettre le modele demande rendrait aveugle tout controle\n  // de facturation en aval, qui comparerait un echo de sa propre requete.\n  model: charge.modelVersion || amont.model,\n  model_requested: amont.model,\n  operation: amont.operation,\n  language: amont.langue,\n  source: amont.source,\n  video_url: amont.video_url,\n  transcript: texte,\n  data: { transcript: texte },\n  finish_reason: motifFin,\n  truncated: tronque,\n  ...(avertissement ? { warning: avertissement } : {}),\n  media_resolution: amont.media_resolution || null,\n  job_id: amont.job_id || null,\n  callback_url: amont.callback_url || null,\n  usage: {\n    prompt_tokens: u.promptTokenCount || 0,\n    completion_tokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0),\n    total_tokens: u.totalTokenCount || 0,\n    cache_read_input_tokens: u.cachedContentTokenCount || 0,\n    cache_creation_input_tokens: 0,\n    reasoning_tokens: u.thoughtsTokenCount || 0,\n    prompt_tokens_by_modality: parModalite,\n  },\n  duree_ms: Date.now() - (amont.debut_ms || Date.now()),\n  user_id: amont.user_id,\n  guild_id: amont.guild_id,\n} }];"
       },
       "id": "format-response",
       "name": "Format Response",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        880,
-        200
+        1760,
+        160
       ]
     },
     {
@@ -114,8 +114,8 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        1100,
-        200
+        1980,
+        160
       ]
     },
     {
@@ -159,7 +159,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json.model }}:generateContent",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Validate Input').first().json.model }}:generateContent",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -169,13 +169,13 @@
             },
             {
               "name": "x-goog-api-key",
-              "value": "={{ $json.api_key }}"
+              "value": "={{ $('Validate Input').first().json.api_key }}"
             }
           ]
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json.corps) }}",
+        "jsonBody": "={{ JSON.stringify($('Validate Input').first().json.corps) }}",
         "options": {
           "timeout": 600000,
           "response": {
@@ -189,13 +189,291 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        660,
-        200
+        1540,
+        160
       ],
       "id": "video-transcription",
       "name": "Transcribe (Gemini)",
       "onError": "continueRegularOutput",
       "alwaysOutputData": true
+    },
+    {
+      "id": "mode-differe",
+      "name": "Mode différé ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.callback_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isNotEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "enregistrer-contexte",
+      "name": "Enregistrer le contexte",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        40
+      ],
+      "parameters": {
+        "jsCode": "// ============================================================\n// On NE recopie PAS la cle du fournisseur. Toute valeur remise dans la sortie\n// json d un noeud est stockee dans les donnees d execution, a CHAQUE noeud qui\n// la reemet — 29 copies mesurees pour une seule execution (azy.daily#764).\n// L appel Gemini va la chercher chez « Validate Input », qui a tourne.\n// ============================================================\nconst e = $input.first().json;\n\nreturn [{ json: {\n  valide: true,\n  mode_differe: true,\n  async_mode: true,\n  job_id: e.job_id || null,\n  callback_url: e.callback_url || null,\n  provider: e.provider,\n  model: e.model,\n  operation: e.operation,\n  langue: e.langue,\n  source: e.source,\n  video_url: e.video_url,\n  media_resolution: e.media_resolution || null,\n  user_id: e.user_id || null,\n  guild_id: e.guild_id || null,\n  debut_ms: e.debut_ms,\n  job_started_at: new Date().toISOString(),\n} }];"
+      }
+    },
+    {
+      "id": "respond-202",
+      "name": "Répondre 202",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        40
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, status: 'processing', job_id: $json.job_id, accepted_at: $json.job_started_at }) }}",
+        "options": {
+          "responseCode": 202,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "rappel-attendu",
+      "name": "Rappel attendu ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.callback_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isNotEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "preparer-le-rappel",
+      "name": "Préparer le rappel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ============================================================\n// Le HMAC est calcule par le noeud Crypto qui suit : le bac a sable interdit\n// require() (execution 855886, « Module 'crypto' is disallowed »).\n// ⚠️ Les octets SIGNES doivent etre les octets ENVOYES : corps_json est\n// construit ici et repris TEL QUEL par le noeud HTTP, jamais re-serialise.\n// ============================================================\nconst e = $input.first().json;\nconst amont = $('Validate Input').first().json;\n\nconst body = {\n  success: e.success === true,\n  job_id: e.job_id || amont.job_id || null,\n  status: e.success === true ? 'completed' : 'failed',\n  finish_reason: e.finish_reason === undefined ? null : e.finish_reason,\n};\nif (e.truncated === true) body.truncated = true;\nif (e.warning) body.warning = e.warning;\n\nif (e.success === true) {\n  body.data = { transcript: e.transcript };\n  body.model = e.model;\n  body.model_requested = e.model_requested;\n  body.operation = e.operation;\n  body.language = e.language;\n  body.usage = e.usage;\n  if (e.media_resolution) body.media_resolution = e.media_resolution;\n} else {\n  body.error = e.error;\n}\n\nreturn [{ json: {\n  callback_url: e.callback_url || amont.callback_url,\n  job_id: body.job_id,\n  body,\n  corps_json: JSON.stringify(body),\n} }];"
+      }
+    },
+    {
+      "id": "secret-configure",
+      "name": "Secret configuré ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $env.N8N_WEBHOOK_SECRET }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isNotEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "erreur-secret-absent",
+      "name": "Erreur — secret absent",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2420,
+        440
+      ],
+      "parameters": {
+        "errorMessage": "N8N_WEBHOOK_SECRET absent — rappel non signe, envoi refuse (azy.daily#638)"
+      }
+    },
+    {
+      "id": "signer-le-rappel",
+      "name": "Signer le rappel",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        2420,
+        220
+      ],
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.corps_json }}",
+        "secret": "={{ $env.N8N_WEBHOOK_SECRET }}",
+        "encoding": "hex",
+        "dataPropertyName": "signature"
+      }
+    },
+    {
+      "id": "envoyer-le-rappel",
+      "name": "Envoyer le rappel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.callback_url }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-N8N-Signature",
+              "value": "={{ $json.signature }}"
+            },
+            {
+              "name": "X-Signature-Algorithm",
+              "value": "hmac-sha256"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.corps_json }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "rappel-accepte",
+      "name": "Rappel accepté ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2860,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.statusCode >= 200 && $json.statusCode < 300 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "rappel-remis",
+      "name": "Rappel remis",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3080,
+        120
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "echec-du-rappel",
+      "name": "Échec du rappel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        360
+      ],
+      "parameters": {
+        "jsCode": "// ============================================================\n// Trois issues distinctes, parce qu elles n appellent pas la meme suite :\n//   · aucun statusCode  -> la panne est au TRANSPORT, elle n est jamais passee\n//     par HTTP (onError couvre ce cas, pas fullResponse) ;\n//   · 404 job_not_found -> l appelant ne connait pas ce job, DEFINITIF :\n//     reessayer ne fera que repeter le refus (contrat api du 14/12) ;\n//   · le reste          -> refus temporaire, reessayable.\n// Aucun deux-points dans les messages analyses en aval : n8n ne garde que ce\n// qui suit le DERNIER « : » dans une erreur de noeud.\n// ============================================================\nconst r = $input.first().json;\nconst amont = $('Validate Input').first().json;\nconst prep = $('Préparer le rappel').first().json;\n\nconst statut = r.statusCode;\nconst corps = r.body !== undefined && r.body !== null ? r.body : {};\nconst motif = String(corps.error || corps.detail || corps.message\n  || (r.error && r.error.message) || r.message || '');\n\nlet code, retryable, message;\nif (statut === undefined) {\n  code = 'CALLBACK_UNREACHABLE';\n  retryable = true;\n  message = 'rappel injoignable apres les reprises — ' + (motif || 'aucune reponse HTTP');\n} else if (statut === 404 || /job_not_found/.test(motif)) {\n  code = 'JOB_NOT_FOUND';\n  retryable = false;\n  message = 'job inconnu de l appelant en 404 — ' + (prep.job_id || 'sans identifiant');\n} else {\n  code = 'CALLBACK_FAILED';\n  retryable = statut >= 500 || statut === 429;\n  message = 'rappel refuse en ' + statut + (motif ? ' — ' + motif.slice(0, 200) : '');\n}\n\nreturn [{ json: {\n  success: false,\n  job_id: prep.job_id || amont.job_id || null,\n  callback_url: prep.callback_url || null,\n  error: { code, retryable, status: statut === undefined ? null : statut, message },\n} }];"
+      }
     }
   ],
   "connections": {
@@ -225,7 +503,7 @@
       "main": [
         [
           {
-            "node": "Transcribe (Gemini)",
+            "node": "Mode différé ?",
             "type": "main",
             "index": 0
           }
@@ -243,7 +521,7 @@
       "main": [
         [
           {
-            "node": "Respond",
+            "node": "Rappel attendu ?",
             "type": "main",
             "index": 0
           }
@@ -266,6 +544,133 @@
         [
           {
             "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mode différé ?": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer le contexte",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Transcribe (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enregistrer le contexte": {
+      "main": [
+        [
+          {
+            "node": "Répondre 202",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Répondre 202": {
+      "main": [
+        [
+          {
+            "node": "Transcribe (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rappel attendu ?": {
+      "main": [
+        [
+          {
+            "node": "Préparer le rappel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer le rappel": {
+      "main": [
+        [
+          {
+            "node": "Secret configuré ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Secret configuré ?": {
+      "main": [
+        [
+          {
+            "node": "Signer le rappel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Erreur — secret absent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signer le rappel": {
+      "main": [
+        [
+          {
+            "node": "Envoyer le rappel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Envoyer le rappel": {
+      "main": [
+        [
+          {
+            "node": "Rappel accepté ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rappel accepté ?": {
+      "main": [
+        [
+          {
+            "node": "Rappel remis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Échec du rappel",
             "type": "main",
             "index": 0
           }

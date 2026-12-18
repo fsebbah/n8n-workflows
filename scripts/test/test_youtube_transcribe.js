@@ -124,15 +124,25 @@ for (const wf of ['transcriber', 'youtube']) {
   for (const n of WF[wf].nodes.filter((x) => x.type.endsWith('respondToWebhook'))) {
     const tpl = String(n.parameters?.responseBody || '');
     const sonde = { success: true, statut: 200, transcript: 'T', extraction: { a: 1 },
-                    extraction_erreur: null, video: { id: 'v' }, error: { code: 1 }, meta: { m: 1 } };
+                    extraction_erreur: null, video: { id: 'v' }, error: { code: 1 }, meta: { m: 1 },
+                    job_id: 'j-1' };
     let rendu = null;
     try {
       const corps = tpl.replace(/^=/, '').replace(/^\{\{/, '').replace(/\}\}$/, '');
       const v = vm.runInNewContext(`(${corps})`, { $json: sonde, JSON }, { timeout: 2000 });
       rendu = typeof v === 'string' ? JSON.parse(v) : v;
     } catch (e) { rendu = { __erreur: e.message }; }
-    const perdus = Object.keys(sonde).filter((k) => sonde[k] !== null && !(k in (rendu || {})));
-    T(`${wf}/${n.name} : aucun champ perdu`, [], perdus);
+    // ⚠️ Un accusé de réception en 202 n'est PAS une réponse de résultat : il ne
+    // peut pas porter le transcript, qui n'existe pas encore. Lui appliquer la
+    // règle « aucun champ perdu » reviendrait à exiger un mensonge. La règle se
+    // scinde donc par NATURE de réponse, au lieu de s'assouplir :
+    //   · réponse de résultat → aucun champ calculé ne doit disparaître ;
+    //   · accusé 202          → l'enveloppe et l'identifiant du job doivent y être.
+    const code = n.parameters?.options?.responseCode;
+    const accuse = String(code) === '202';
+    const aExiger = accuse ? ['success', 'job_id'] : Object.keys(sonde);
+    const perdus = aExiger.filter((k) => sonde[k] !== null && !(k in (rendu || {})));
+    T(`${wf}/${n.name} : ${accuse ? 'accusé 202 complet' : 'aucun champ perdu'}`, [], perdus);
   }
 }
 
