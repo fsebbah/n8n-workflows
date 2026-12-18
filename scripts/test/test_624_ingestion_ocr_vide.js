@@ -368,21 +368,23 @@ async function principal() {
     const chunkVide = await execCode(RAG, 'Chunk Text', { json: vt.sortie }, { 'Extract Content': vt.sortie });
     controle('… et Chunk Text produisait ZÉRO tranche, sans que rien ne le signale', chunkVide.chunk_count, 0);
 
-    // (2) Transcription : l'ancienne double lecture sur `transcription`.
-    const vieilTr = sourceAvec(
-      "extractedText = lireTexte(tr, ...vuTr).texte;",
-      "extractedText = (tr.data && tr.data.transcription) || tr.transcription || '';");
-    const t = await extraire('mp4', { 'video-transcription': trOk.json }, '', CONTEXTE, vieilTr);
-    controle('ANCIEN `tr.data.transcription || tr.transcription` → 0 caractère, le nœud lève',
-      [t.sortie.extraction_success === undefined, /^n8n_extraction_failed /.test(t.sortie.message)], [true, true]);
+    // (2) 🔴 La branche transcription N'EXISTE PLUS : fermée par la branche B de
+    // #630 (arbitrage du 14/12, aucune clé de fournisseur dans la charge utile).
+    // Le discriminant d'origine portait sur une lecture de champ qui n'a plus
+    // lieu. Ce qui reste à prouver, et qui est l'esprit même de #624 : l'échec
+    // est NOMMÉ et n'accuse pas le fichier.
+    const t = await extraire('mp4', { 'video-transcription': trOk.json }, '', CONTEXTE);
+    controle('mp4 → refus nommé par le TYPE, jamais attribué au fichier',
+      [/^n8n_extraction_failed /.test(t.sortie.message || ''),
+       /non pris en charge/.test(t.sortie.message || ''),
+       /\b(vide|illisible)\b|0 caract/.test(t.sortie.message || '')],
+      [true, true, false]);
 
-    // (3) Diarisation : l'ancienne lecture au premier niveau.
-    const vieilSp = sourceAvec(
-      "extractedText = lireTexte(sp, ...vuSp).texte;",
-      "extractedText = sp.transcript_full || '';");
-    const s = await extraire('meeting', { 'speaker-identifier': spOk }, '', CONTEXTE, vieilSp);
-    controle('ANCIEN `sp.transcript_full` → 0 caractère, le nœud lève',
-      [s.sortie.extraction_success === undefined, /^n8n_extraction_failed /.test(s.sortie.message)], [true, true]);
+    // (3) 🔴 Même chose pour la diarisation : branche fermée par #630 B.
+    const sp2 = await extraire('meeting', { 'speaker-identifier': spOk }, '', CONTEXTE);
+    controle('meeting → refus nommé par le TYPE',
+      [/^n8n_extraction_failed /.test(sp2.sortie.message || ''),
+       /non pris en charge/.test(sp2.sortie.message || '')], [true, true]);
 
     // (4) Le code en tête : sans lui, `Prepare Callback Error` retombe sur le code générique.
     const amontVal = { callback_urls: CONTEXTE.callback_urls, source_id: CONTEXTE.source_id, tenant_id: 't1' };
@@ -405,18 +407,19 @@ async function principal() {
       [pdfScan.sortie.extraction_method, pdfScan.sortie.char_count, pdfScan.sortie.extraction_success],
       ['mistral_ocr', ocrOk.json.data.text.length, true]);
 
+    // ③ et ④ 🔴 audio/vidéo et réunion ne sont PLUS ingérés (#630, branche B).
+    // L'ancienne attente — « le chemin aboutit avec du texte réel » — décrirait
+    // aujourd'hui un chemin qui n'existe pas. L'invariant qui les remplace est
+    // plus fort : ils sont refusés AVANT tout appel, donc aucune extraction
+    // vide ne peut plus être attribuée au fichier.
     const audio = await extraire('mp4', { 'video-transcription': trOk.json });
-    controle('③ audio/vidéo — `tr.data.transcript` → gemini_transcription, texte réel (CORRIGÉ)',
-      [audio.sortie.extraction_method, audio.sortie.char_count, audio.sortie.extracted_text === trOk.json.transcript],
-      ['gemini_transcription', trOk.json.transcript.length, true]);
-
+    controle('③ audio/vidéo — refusé par son type, aucun appel',
+      [/non pris en charge/.test(audio.sortie.message || ''), (audio.appels || []).length],
+      [true, 0]);
     const reunion = await extraire('meeting', { 'speaker-identifier': spOk });
-    controle('④ meeting    — `sp.data.transcript_full` → assemblyai_diarization (CORRIGÉ)',
-      [reunion.sortie.extraction_method, reunion.sortie.char_count,
-        reunion.sortie.extracted_text === spOk.data.transcript_full],
-      ['assemblyai_diarization', spOk.data.transcript_full.length, true]);
-    controle('④ les étiquettes de locuteur sont bien dans le texte ingéré',
-      /Speaker A/.test(reunion.sortie.extracted_text), true);
+    controle('④ meeting — refusé par son type, aucun appel',
+      [/non pris en charge/.test(reunion.sortie.message || ''), (reunion.appels || []).length],
+      [true, 0]);
 
     const txt = await extraire('txt', {}, 'Contenu brut telecharge, deux phrases. Et la seconde.');
     controle('⑤ texte brut — corps du GET → raw_text, aucun webhook appelé',

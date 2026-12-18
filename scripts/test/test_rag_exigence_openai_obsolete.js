@@ -192,12 +192,19 @@ console.log('\n5. LES EXIGENCES CONDITIONNELLES NE DEVIENNENT PAS INCONDITIONNEL
   ok('mistral_api_key reste optionnelle', (await valider(COMPLET())).valid === true);
   const reunion = Object.assign(COMPLET(), { file_type: 'meeting' });
   const vi = await valider(reunion);
-  ok('file_type meeting SANS assemblyai : refusé', vi.valid === false,
+  ok('file_type meeting : refusé', vi.valid === false, JSON.stringify(vi.errors));
+  // 🔴 Depuis la branche B (#630, arbitrage du 14/12), `meeting` n'exige PLUS
+  // `assemblyai_api_key` : aucune clé de fournisseur ne transite par la charge
+  // utile, donc la réclamer revenait à exiger une clé qui ne viendrait jamais.
+  // L'intention de ce bloc — « une exigence conditionnelle ne devient pas
+  // inconditionnelle » — tient toujours, mais s'énonce à l'envers : le refus
+  // porte sur le TYPE et ne doit nommer AUCUNE clé.
+  ok('le refus nomme le type, pas une clé', err(vi, /non pris en charge/).length === 1,
      JSON.stringify(vi.errors));
-  ok('et le refus nomme assemblyai', err(vi, /assemblyai/i).length === 1,
+  ok('⚠️ et ne nomme plus assemblyai', err(vi, /assemblyai/i).length === 0,
      JSON.stringify(vi.errors));
   const ok2 = Object.assign(reunion, { assemblyai_api_key: 'cle-aai' });
-  ok('file_type meeting AVEC assemblyai : valide', (await valider(ok2)).valid === true);
+  ok('fournir la clé ne débloque pas le type', (await valider(ok2)).valid === false);
 }
 
 console.log('\n6. ⚠️ LA CLÉ INUTILISÉE N’EST PLUS RECOPIÉE DANS LA SORTIE');
