@@ -86,7 +86,7 @@ console.log('\n1. détection de la famille de modèle');
   for (const m of ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'o1', 'o3-mini', 'O4-MINI']) {
     controle(`« ${m} » → raisonnement`, valider({ ...BASE, model: m }).raisonnement, true);
   }
-  for (const m of ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'gpt-3.5-turbo']) {
+  for (const m of ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'gpt-3.5-turbo', 'gpt-6-luna']) {
     controle(`« ${m} » → classique`, valider({ ...BASE, model: m }).raisonnement, false);
   }
   // Le drapeau ne concerne qu'OpenAI : Gemini accepte `temperature` sur ses
@@ -138,11 +138,13 @@ console.log('\n3. corps envoyé — plus de « modèle classique » du tout');
   controle('plus de max_tokens', 'max_tokens' in c, false);
   controle('budget en max_completion_tokens', c.max_completion_tokens, 1024);
   // La température, elle, reste une propriété de la GÉNÉRATION du modèle : un
-  // modèle inconnu ne la reçoit pas (défaut sûr), `gpt-4o-mini` si (mesuré #411).
+  // modèle inconnu ne la reçoit pas (défaut sûr). `gpt-4o-mini` la recevait (mesuré
+  // #411) ; il est retiré depuis le 2026-12-18, et c'était le seul : plus aucun modèle
+  // openai ne reçoit de température, et le budget reste au format moderne.
   controle('modèle inconnu : pas de temperature', 'temperature' in c, false);
-  const mini = corpsOpenAI(valider({ ...BASE, model: 'gpt-4o-mini', max_tokens: 512, temperature: 0.3 }));
-  controle('gpt-4o-mini : temperature conservée, mesuré #411', mini.temperature, 0.3);
-  controle('gpt-4o-mini : budget moderne lui aussi', mini.max_completion_tokens, 1024);
+  const vivant = corpsOpenAI(valider({ ...BASE, model: 'gpt-6-luna', max_tokens: 512, temperature: 0.3 }));
+  controle('gpt-6-luna : temperature RETIRÉE (plus d\'exception openai)', vivant.temperature, undefined);
+  controle('gpt-6-luna : budget moderne', vivant.max_completion_tokens, 1024);
 }
 
 console.log('\n4. le bloc image traverse intact');

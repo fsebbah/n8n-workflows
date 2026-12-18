@@ -10,6 +10,10 @@
  *   gpt-5-mini                       temperature:0.7 → 400 « Only the default (1) » ; top_p → 400
  *   claude-sonnet-4-5, claude-haiku-4-5, gpt-4o-mini, mistral-small-latest → 200
  *
+ * ⚠️ Mise à jour du 2026-12-18 : `gpt-4o-mini` est retiré. Il était le seul modèle
+ * OpenAI de cette liste d'acceptation, donc la règle OpenAI n'a plus d'exception —
+ * voir `test_openai_parametre_moderne.js`. Les familles non-OpenAI sont inchangées.
+ *
  * Ce n'est donc pas une propriété du FOURNISSEUR mais de la GÉNÉRATION du modèle : filtrer
  * par provider retirerait la température là où elle fonctionne encore.
  *
@@ -76,7 +80,14 @@ for (const [model, attendu] of [
   ['claude-sonnet-4-5', false],
   ['claude-haiku-4-5-20251001', false],
   ['claude-3-5-sonnet-20241022', false],
-  ['gpt-4o-mini', false],
+  // ⚠️ `gpt-4o-mini` tenait ici la seule exception OpenAI (mesure du 2026-09-22 :
+  // temperature:0.7 → 200). Il est RETIRÉ depuis la décision du 2026-12-18 — la mesure
+  // reste vraie, le modèle n'existe plus. La liste blanche qu'il justifiait a donc été
+  // supprimée du relais, et tout modèle OpenAI refuse désormais l'échantillonnage.
+  // Ce n'est PAS une généralisation hâtive : les lignes mistral et gemini ci-dessous
+  // restent à `false`, et prouvent que la règle n'a pas été aplatie à tous les
+  // fournisseurs — c'est exactement le sur-correctif que ce test avait déjà bloqué.
+  ['gpt-6-luna', true],
   ['mistral-small-latest', false],
   ['gemini-2.5-pro', false],
 ]) {
@@ -92,7 +103,7 @@ console.log('\nLa règle qui ne vieillit pas : ne jamais inventer de températur
 for (const [noeud, model, provider] of [
   ['Anthropic API', 'claude-opus-4-8', 'anthropic'],
   ['Anthropic API', 'claude-sonnet-4-6', 'anthropic'],
-  ['OpenAI API', 'gpt-4o-mini', 'openai'],
+  ['OpenAI API', 'gpt-6-luna', 'openai'],
   ['Mistral API', 'mistral-small-latest', 'mistral'],
 ]) {
   const sans = corpsHttp(noeud, valider(REQUETE(model)));
