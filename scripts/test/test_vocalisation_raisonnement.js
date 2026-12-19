@@ -17,12 +17,20 @@
  * ⚠️ AUGMENTER LE BUDGET NE CORRIGE RIEN : le raisonnement s'étend pour occuper
  * ce qu'on lui offre. Le levier est l'EFFORT, et ce fichier le verrouille.
  *
- * ⚠️ CE QUE CETTE SUITE PROTÈGE EN PRIORITÉ : le chemin `gpt-4o`, qui est le
- * DÉFAUT et qui fonctionne. Envoyer `reasoning_effort` à un modèle non raisonnant
- * ferait basculer le relais en mode raisonnement — il remplace `max_tokens` par
- * `max_completion_tokens`, RETIRE `temperature`, et OpenAI refuse le paramètre
- * (400). Le contrôle « corps identique à la veille » est donc le plus important
- * du fichier, pas une formalité.
+ * ⚠️ LA RÉCIDIVE DU 2026-12-19 (exécution 1436364, azy.daily#881)
+ *
+ * Le même défaut est revenu par la porte du renommage de modèle. L'effort était
+ * posé « si le modèle raisonne », déduit d'une liste blanche de noms que
+ * `gpt-6-luna` ne satisfait pas : 2048 jetons de budget, 2048 consommés à
+ * raisonner, texte VIDE en HTTP 200, les 8 items du lot perdus.
+ *
+ * ⚠️ CETTE SUITE A LONGTEMPS PROTÉGÉ L'INVERSE. Elle verrouillait « aucun effort
+ * pour un modèle non raisonnant » en citant `gpt-4o` ; le 2026-12-18, ce cas a
+ * hérité de `gpt-6-luna`, qui RAISONNE. Le contrôle inscrivait donc le défaut.
+ * Il a été RETOURNÉ le 2026-12-19 : ne pas le remettre à `null` sans avoir mesuré
+ * qu'un modèle OpenAI du catalogue refuse `reasoning_effort`. `gpt-4o` et
+ * `gpt-5-mini` étant retirés, la branche « non raisonnant » n'a plus de modèle
+ * à servir chez ce fournisseur.
  */
 const fs = require('fs');
 const path = require('path');
@@ -77,14 +85,19 @@ const corpsAppel = (json) => {
   ok('entrée valide', v.valid, JSON.stringify(v.errors));
   egal('le défaut reste openai', v.provider, 'openai');
   egal('le défaut est gpt-6-luna', v.model, 'gpt-6-luna');
-  egal('⚠️ aucun effort imposé à un modèle non raisonnant', v.reasoningEffort, null);
+  // ⚠️ CONTRÔLE RETOURNÉ le 2026-12-19 — il affirmait `null`, ce qui était le défaut.
+  egal('⚠️ tout modèle OpenAI reçoit un effort minimal, `gpt-6-luna` compris',
+       v.reasoningEffort, 'minimal');
   egal('et aucun fragment', v.reasoningConfig, null);
 
   const texte = 'א'.repeat(3000);
   const corps = corpsAppel({ text: texte, provider: 'openai', model: 'gpt-6-luna',
-                             providerCle: 'sk-X', reasoningEffort: null, reasoningConfig: null });
-  ok('⚠️ `reasoning_effort` ABSENT du corps', !('reasoning_effort' in corps), JSON.stringify(Object.keys(corps)));
-  ok('⚠️ `reasoning_config` ABSENT du corps', !('reasoning_config' in corps));
+                             providerCle: 'sk-X', reasoningEffort: v.reasoningEffort,
+                             reasoningConfig: null });
+  // ⚠️ CONTRÔLE RETOURNÉ : il exigeait l'ABSENCE de `reasoning_effort` du corps.
+  // C'est cette absence qui laissait le défaut du modèle tout dépenser.
+  egal('⚠️ le corps PORTE l\'effort pour `gpt-6-luna`', corps.reasoning_effort, 'minimal');
+  ok('`reasoning_config` reste absent sans fragment demandé', !('reasoning_config' in corps));
   egal('⚠️ `temperature` conservée (le relais la retirerait en mode raisonnement)', corps.temperature, 0.1);
   // ⚠️ LA MARGE NE DÉPEND PLUS DE L'EFFORT, MAIS DU FOURNISSEUR (2026-12-18).
   // Elle était liée à `raisonne`, calculé sur une liste blanche de noms : avec
@@ -103,17 +116,26 @@ const corpsAppel = (json) => {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 2 · LA FAMILLE RAISONNANTE REÇOIT 'minimal' ET UNE MARGE
+// 2 · TOUT MODÈLE OPENAI REÇOIT 'minimal' ET UNE MARGE — PLUS DE LISTE BLANCHE
 // ═════════════════════════════════════════════════════════════════════════════
 {
   for (const m of ['gpt-5-mini-2025-08-07', 'gpt-5', 'openai/gpt-5.6', 'o3-mini', 'chatgpt-5']) {
     const v = valider({ text: 'שלום', provider: 'openai', model: m, provider_api_key: 'sk-X' });
     egal(`\`${m}\` → effort minimal`, v.reasoningEffort, 'minimal');
   }
-  // ⚠️ Le discriminant ne vaut QUE chez openai : ailleurs, le relais ne bascule pas.
-  egal('anthropic n\'est pas concerné',
-       valider({ text: 'שלום', provider: 'anthropic', model: 'claude-haiku-4-5-20251001',
-                 provider_api_key: 'sk-ant' }).reasoningEffort, null);
+  // ⚠️ La règle est bornée AU FOURNISSEUR : ailleurs, le relais ne bascule pas, et
+  // chez google la réflexion est bornée par `thinkingLevel`, pas par le plafond.
+  for (const p of [['anthropic', 'claude-haiku-4-5-20251001'], ['google', 'gemini-3.1-flash-lite'],
+                   ['mistral', 'mistral-large-latest']]) {
+    egal(`\`${p[0]}\` n'est pas concerné`,
+         valider({ text: 'שלום', provider: p[0], model: p[1],
+                   provider_api_key: 'k' }).reasoningEffort, null);
+  }
+  // Un modèle OpenAI que PERSONNE ne connaît encore doit être couvert : c'est tout
+  // l'objet du correctif — deviner sur l'identifiant rate ce qui n'existe pas encore.
+  egal('un modèle OpenAI inconnu reçoit l\'effort',
+       valider({ text: 'שלום', provider: 'openai', model: 'gpt-9-inexistant',
+                 provider_api_key: 'k' }).reasoningEffort, 'minimal');
 
   const texte = 'א'.repeat(2290);  // la longueur exacte du cas mesuré
   const corps = corpsAppel({ text: texte, provider: 'openai', model: 'gpt-5-mini-2025-08-07',
@@ -127,7 +149,7 @@ const corpsAppel = (json) => {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 3 · L'APPELANT PRIME — IL A LE CATALOGUE, NOUS AVONS UNE EXPRESSION RÉGULIÈRE
+// 3 · L'APPELANT PRIME — IL A LE CATALOGUE, NOUS N'AVONS QU'UNE CONVENTION
 // ═════════════════════════════════════════════════════════════════════════════
 {
   egal('un effort explicite écrase le défaut',
@@ -245,6 +267,44 @@ const corpsAppel = (json) => {
         (g(g(cx['Loop Items']).main)[1] || []).map((x) => x.node)],
        [['Merge Batch Results'], ['Process Batch Item']]);
   egal('le timeout de l\'appel est inchangé', g(g(noeud('Vocaliser (LLM)')).parameters).options.timeout, 240000);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 7 · DISCRIMINANT — l'ANCIENNE règle doit reproduire le défaut mesuré
+// ═════════════════════════════════════════════════════════════════════════════
+// Un contrôle qui passe ne prouve rien tant qu'on n'a pas vu ce qu'il refuse.
+// Ici le piège est particulier : les contrôles retournés ci-dessus passaient DÉJÀ
+// avant le correctif — avec la valeur inverse. On rejoue donc la règle d'hier sur
+// le code d'aujourd'hui et on exige qu'elle RATE `gpt-6-luna`.
+{
+  const src = String(g(g(noeud('Validate Input')).parameters).jsCode || '');
+  const CORRIGEE = "const reasoningEffort = effortAppelant || (provider === 'openai' ? 'minimal' : null);";
+  ok('\u26a0\ufe0f la règle par fournisseur est bien dans le nœud', src.includes(CORRIGEE),
+     'la règle a changé de forme : ce discriminant ne mesure plus rien');
+
+  const ANCIENNE = "const MODELE_RAISONNEMENT = /^(?:openai\\/)?(?:chat)?gpt-5|^(?:openai\\/)?o[1-9]/i;\n"
+    + "const reasoningEffort = effortAppelant || ((provider === 'openai'"
+    + " && MODELE_RAISONNEMENT.test(String(model || '').trim())) ? 'minimal' : null);";
+  const hier = src.replace(CORRIGEE, ANCIENNE);
+  ok("la variante « règle d'hier » a bien été construite", hier !== src);
+
+  const validerHier = (body) => {
+    const faux = { first: () => ({ json: { body, headers: {} } }),
+                   all: () => [{ json: { body, headers: {} } }] };
+    return new Function('$input', '$', '$env', hier)(
+      { first: () => ({ json: {} }), all: () => [{ json: {} }] }, () => faux, {})[0].json;
+  };
+
+  egal("\u26a0\ufe0f la règle d'hier renvoie `gpt-6-luna` SANS effort — le défaut mesuré",
+       validerHier({ text: 'שלום', openai_api_key: 'sk-X' }).reasoningEffort, null);
+  egal("alors qu'elle servait bien `gpt-5`",
+       validerHier({ text: 'שלום', provider: 'openai', model: 'gpt-5',
+                     provider_api_key: 'k' }).reasoningEffort, 'minimal');
+  egal("et que la règle d'aujourd'hui sert les deux",
+       [valider({ text: 'שלום', openai_api_key: 'sk-X' }).reasoningEffort,
+        valider({ text: 'שלום', provider: 'openai', model: 'gpt-5',
+                  provider_api_key: 'k' }).reasoningEffort],
+       ['minimal', 'minimal']);
 }
 
 console.log(`\n${reussis} contrôles réussis, ${echoues} échoués`);
