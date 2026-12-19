@@ -102,7 +102,48 @@ const egal = (nom, a, b) => ok(nom, JSON.stringify(a) === JSON.stringify(b),
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 3 · LE SECRET RESTE UNE VARIABLE D'ENVIRONNEMENT, JAMAIS UN LITTÉRAL
+// 3 · ⚠️ LES QUATRE ÉMETTEURS DONT LA PORTE VIENT D'ÊTRE OUVERTE
+// ═════════════════════════════════════════════════════════════════════════════
+// Je n'avais corrigé QUE le transcripteur, en bornant le périmètre à ce que le
+// correctif précédent touchait au lieu de le borner au DÉFAUT. Le parc compte 16
+// en-têtes de signature, et 11 portaient encore le hex nu après ma première passe.
+//
+// Le périmètre de ce fichier est celui où le rappel n'a PROUVABLEMENT jamais été
+// envoyé : les quatre émetteurs dont la porte était un opérateur mort. Pour eux,
+// préfixer ne peut rien casser, et ne pas préfixer casse à coup sûr — leur branche
+// différée vient d'être rendue atteignable par azy.daily#882.
+//
+// ⚠️ LES SEPT AUTRES NE SONT PAS COUVERTS ICI, ET C'EST DÉLIBÉRÉ : leur signeur est
+// directement en amont, sans porte morte, et trois ont du trafic (AUDIO -
+// Transcription 20 succès, MCP - Tools Enricher 17, Document Translate Worker 12).
+// Un rappel en hex nu y a peut-être déjà été ACCEPTÉ — auquel cas leur consommateur
+// n'exige pas le préfixe et le poser les casserait. Les exécutions sont élaguées
+// (derniers passages les 03/12, 04/12 et 10/11), donc la question se tranche en
+// demandant à l'aval, jamais en lisant notre base.
+{
+  const OUVERTS = [
+    ['MCP_-_Transcriber', ['Envoyer le rappel']],
+    ['MCP_-_Image_Generator', ['Send Callback']],
+    ['MCP_-_Table_Extractor', ['Send Callback']],
+    ['YOUTUBE_-_Transcribe_and_Extract', ['Send Callback', 'Send Error Callback (No Results)']],
+  ];
+  for (const [stem, noeuds] of OUVERTS) {
+    const w = JSON.parse(fs.readFileSync(path.join(RACINE, 'workflows', `${stem}.json`), 'utf8'));
+    for (const nom of noeuds) {
+      const n = (w.nodes || []).find((x) => x.name === nom);
+      ok(`${stem} / ${nom} existe`, !!n);
+      if (!n) continue;
+      const h = (((n.parameters || {}).headerParameters || {}).parameters || [])
+        .find((x) => x.name === 'X-N8N-Signature');
+      ok(`${stem} / ${nom} porte X-N8N-Signature`, !!h);
+      if (!h) continue;
+      egal(`⚠️ ${stem} / ${nom} préfixé`, h.value, '=sha256={{ $json.signature }}');
+    }
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 4 · LE SECRET RESTE UNE VARIABLE D'ENVIRONNEMENT, JAMAIS UN LITTÉRAL
 // ═════════════════════════════════════════════════════════════════════════════
 {
   const signeur = N('Signer le rappel');
