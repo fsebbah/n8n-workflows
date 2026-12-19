@@ -26,7 +26,7 @@
  *
  * ⚠️ ET ÉLARGIR L'EXPRESSION AURAIT ÉTÉ UN FAUX CORRECTIF. Mesuré dans le relais :
  * seule la branche OpenAI lit `reasoning_effort` ; les branches Gemini et Anthropic
- * ne lisent que `reasoning_config`. Mettre `reasoningEffort = 'minimal'` pour un
+ * ne lisent que `reasoning_config`. Mettre `reasoningEffort = 'none'` pour un
  * modèle google n'aurait RIEN envoyé à Gemini — juste ajouté 1024 jetons de marge,
  * que la réflexion aurait avalés à son tour.
  *
@@ -179,10 +179,10 @@ console.log('\n5. ⚠️⚠️ NON-RÉGRESSION — le chemin par DÉFAUT ne chan
   // Ne pas remettre `null` sans avoir MESURÉ qu'un modèle OpenAI du catalogue
   // refuse `reasoning_effort` — `gpt-4o` et `gpt-5-mini` sont retirés.
   const vi = valider(openai('gpt-6-luna'));
-  egal('⚠️ un effort minimal est imposé à tout modèle OpenAI', vi.reasoningEffort, 'minimal');
+  egal('⚠️ le raisonnement est COUPÉ sur tout modèle OpenAI', vi.reasoningEffort, 'none');
   egal('aucun fragment inventé', vi.reasoningConfig, null);
   const c = corpsAppel(item(vi, 'טקסט קצר'));
-  egal('⚠️ et le corps le porte', c.reasoning_effort, 'minimal');
+  egal('⚠️ et le corps le porte', c.reasoning_effort, 'none');
   ok('aucun reasoning_config dans le corps', c.reasoning_config === undefined);
   // La règle reste bornée au fournisseur : Gemini n'invente toujours pas d'effort,
   // sa réflexion étant bornée par `thinkingLevel` et non par le plafond de jetons.
@@ -197,9 +197,9 @@ console.log('\n5. ⚠️⚠️ NON-RÉGRESSION — le chemin par DÉFAUT ne chan
   // Un modèle raisonnant d'OpenAI garde son effort ET sa marge de 1024 — chez lui
   // le raisonnement s'étend pour occuper ce qu'on lui offre, donc pas de 4096.
   const vi5 = valider(openai('gpt-5-mini'));
-  egal('gpt-5-mini · effort minimal', vi5.reasoningEffort, 'minimal');
+  egal('gpt-5-mini · raisonnement coupé', vi5.reasoningEffort, 'none');
   const c5 = corpsAppel(item(vi5, 'טקסט קצר'));
-  egal('gpt-5-mini · effort transmis', c5.reasoning_effort, 'minimal');
+  egal('gpt-5-mini · effort transmis', c5.reasoning_effort, 'none');
   egal('gpt-5-mini · marge de 1024, pas 4096', c5.max_tokens, 1024 + 1024);
 }
 
