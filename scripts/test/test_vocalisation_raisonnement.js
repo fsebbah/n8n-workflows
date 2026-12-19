@@ -87,7 +87,7 @@ const corpsAppel = (json) => {
   egal('le défaut est gpt-6-luna', v.model, 'gpt-6-luna');
   // ⚠️ CONTRÔLE RETOURNÉ le 2026-12-19 — il affirmait `null`, ce qui était le défaut.
   egal('⚠️ tout modèle OpenAI reçoit un effort minimal, `gpt-6-luna` compris',
-       v.reasoningEffort, 'minimal');
+       v.reasoningEffort, 'none');
   egal('et aucun fragment', v.reasoningConfig, null);
 
   const texte = 'א'.repeat(3000);
@@ -96,7 +96,7 @@ const corpsAppel = (json) => {
                              reasoningConfig: null });
   // ⚠️ CONTRÔLE RETOURNÉ : il exigeait l'ABSENCE de `reasoning_effort` du corps.
   // C'est cette absence qui laissait le défaut du modèle tout dépenser.
-  egal('⚠️ le corps PORTE l\'effort pour `gpt-6-luna`', corps.reasoning_effort, 'minimal');
+  egal('⚠️ le corps PORTE l\'effort pour `gpt-6-luna`', corps.reasoning_effort, 'none');
   ok('`reasoning_config` reste absent sans fragment demandé', !('reasoning_config' in corps));
   egal('⚠️ `temperature` conservée (le relais la retirerait en mode raisonnement)', corps.temperature, 0.1);
   // ⚠️ LA MARGE NE DÉPEND PLUS DE L'EFFORT, MAIS DU FOURNISSEUR (2026-12-18).
@@ -121,7 +121,7 @@ const corpsAppel = (json) => {
 {
   for (const m of ['gpt-5-mini-2025-08-07', 'gpt-5', 'openai/gpt-5.6', 'o3-mini', 'chatgpt-5']) {
     const v = valider({ text: 'שלום', provider: 'openai', model: m, provider_api_key: 'sk-X' });
-    egal(`\`${m}\` → effort minimal`, v.reasoningEffort, 'minimal');
+    egal(`\`${m}\` → effort minimal`, v.reasoningEffort, 'none');
   }
   // ⚠️ La règle est bornée AU FOURNISSEUR : ailleurs, le relais ne bascule pas, et
   // chez google la réflexion est bornée par `thinkingLevel`, pas par le plafond.
@@ -135,12 +135,12 @@ const corpsAppel = (json) => {
   // l'objet du correctif — deviner sur l'identifiant rate ce qui n'existe pas encore.
   egal('un modèle OpenAI inconnu reçoit l\'effort',
        valider({ text: 'שלום', provider: 'openai', model: 'gpt-9-inexistant',
-                 provider_api_key: 'k' }).reasoningEffort, 'minimal');
+                 provider_api_key: 'k' }).reasoningEffort, 'none');
 
   const texte = 'א'.repeat(2290);  // la longueur exacte du cas mesuré
   const corps = corpsAppel({ text: texte, provider: 'openai', model: 'gpt-5-mini-2025-08-07',
-                             providerCle: 'sk-X', reasoningEffort: 'minimal', reasoningConfig: null });
-  egal('le corps porte l\'effort', corps.reasoning_effort, 'minimal');
+                             providerCle: 'sk-X', reasoningEffort: 'none', reasoningConfig: null });
+  egal('le corps porte l\'effort', corps.reasoning_effort, 'none');
   egal('⚠️ et le budget gagne la marge de raisonnement', corps.max_tokens,
        Math.ceil(texte.length * 2) + 1024);
   ok('⚠️ la marge ne casse pas le plafond',
@@ -149,15 +149,24 @@ const corpsAppel = (json) => {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 3 · L'APPELANT PRIME — IL A LE CATALOGUE, NOUS N'AVONS QU'UNE CONVENTION
+// 3 · ⚠️ L'APPELANT NE PRIME PLUS SUR L'EFFORT — RENVERSEMENT DU 2026-12-19
 // ═════════════════════════════════════════════════════════════════════════════
 {
-  egal('un effort explicite écrase le défaut',
+  // La règle inverse tenait tant qu'un effort de l'appelant était anodin. Il ne
+  // l'est pas : le plugin envoyait `minimal` (ec9c5fa), `gpt-6-luna` la refuse en
+  // 400, et les 8 items du lot sont perdus. Sur CE chemin, tout effort autre que
+  // `none` dépense des jetons pris sur le budget du texte.
+  egal('⚠️ un effort explicite est IGNORÉ',
        valider({ text: 'ש', provider: 'openai', model: 'gpt-5', provider_api_key: 'k',
-                 reasoning_effort: 'low' }).reasoningEffort, 'low');
-  egal('un effort explicite vaut aussi pour un modèle non reconnu',
+                 reasoning_effort: 'low' }).reasoningEffort, 'none');
+  egal('⚠️ y compris le `minimal` qui a cassé la production',
        valider({ text: 'ש', provider: 'openai', model: 'gpt-7-futur', provider_api_key: 'k',
-                 reasoning_effort: 'minimal' }).reasoningEffort, 'minimal');
+                 reasoning_effort: 'minimal' }).reasoningEffort, 'none');
+  egal('⚠️ et un `high` ne peut pas s\'inviter',
+       valider({ text: 'ש', provider: 'openai', model: 'gpt-6-luna', provider_api_key: 'k',
+                 reasoning_effort: 'high' }).reasoningEffort, 'none');
+  // ⚠️ `reasoning_config` est un AUTRE champ (fragment opaque du catalogue, lu par
+  // Gemini et Mistral) : lui passe toujours tel quel. Ne pas confondre les deux.
   egal('le fragment du catalogue passe tel quel',
        valider({ text: 'ש', provider: 'openai', model: 'gpt-5', provider_api_key: 'k',
                  reasoning_config: { reasoning_effort: 'minimal' } }).reasoningConfig,
@@ -185,12 +194,12 @@ const corpsAppel = (json) => {
   const v = valider({ provider: 'openai', model: 'gpt-5-mini', provider_api_key: 'k',
                       items: [{ text: 'א', commentary_id: 1 }, { text: 'ב', commentary_id: 2 }] });
   egal('mode batch détecté', v.isBatch, true);
-  egal('effort calculé une fois pour le lot', v.reasoningEffort, 'minimal');
+  egal('effort calculé une fois pour le lot', v.reasoningEffort, 'none');
   const prepares = executer('Prepare Batch Items', v).map((x) => x.json);
   egal('chaque item du lot porte l\'effort',
-       prepares.map((p) => p.reasoningEffort), ['minimal', 'minimal']);
+       prepares.map((p) => p.reasoningEffort), ['none', 'none']);
   const courant = executer('Process Batch Item', prepares[0])[0].json;
-  egal('⚠️ et il survit au nœud de traitement', courant.reasoningEffort, 'minimal');
+  egal('⚠️ et il survit au nœud de traitement', courant.reasoningEffort, 'none');
   egal('le fragment aussi (ici absent, donc null)', courant.reasoningConfig, null);
 }
 
@@ -278,10 +287,12 @@ const corpsAppel = (json) => {
 // le code d'aujourd'hui et on exige qu'elle RATE `gpt-6-luna`.
 {
   const src = String(g(g(noeud('Validate Input')).parameters).jsCode || '');
-  const CORRIGEE = "const reasoningEffort = effortAppelant || (provider === 'openai' ? 'minimal' : null);";
+  const CORRIGEE = "const reasoningEffort = provider === 'openai' ? 'none' : null;";
   ok('\u26a0\ufe0f la règle par fournisseur est bien dans le nœud', src.includes(CORRIGEE),
      'la règle a changé de forme : ce discriminant ne mesure plus rien');
 
+  // Deux défauts se sont succédé ici, et le correctif doit rater les DEUX.
+  const INTERMEDIAIRE = "const reasoningEffort = effortAppelant || (provider === 'openai' ? 'minimal' : null);";
   const ANCIENNE = "const MODELE_RAISONNEMENT = /^(?:openai\\/)?(?:chat)?gpt-5|^(?:openai\\/)?o[1-9]/i;\n"
     + "const reasoningEffort = effortAppelant || ((provider === 'openai'"
     + " && MODELE_RAISONNEMENT.test(String(model || '').trim())) ? 'minimal' : null);";
@@ -300,11 +311,25 @@ const corpsAppel = (json) => {
   egal("alors qu'elle servait bien `gpt-5`",
        validerHier({ text: 'שלום', provider: 'openai', model: 'gpt-5',
                      provider_api_key: 'k' }).reasoningEffort, 'minimal');
+  // ⚠️ Et la règle de #643 — la bonne porte, la mauvaise valeur — rendait le
+  // `minimal` qu'OpenAI refuse en 400 sur `gpt-6-luna`.
+  const valider643 = (body) => {
+    const faux = { first: () => ({ json: { body, headers: {} } }),
+                   all: () => [{ json: { body, headers: {} } }] };
+    return new Function('$input', '$', '$env', src.replace(CORRIGEE, INTERMEDIAIRE))(
+      { first: () => ({ json: {} }), all: () => [{ json: {} }] }, () => faux, {})[0].json;
+  };
+  egal('⚠️ la règle de #643 rendait la valeur refusée',
+       valider643({ text: 'שלום', openai_api_key: 'sk-X' }).reasoningEffort, 'minimal');
+  egal('⚠️ et laissait l\'appelant imposer la sienne',
+       valider643({ text: 'שלום', openai_api_key: 'sk-X',
+                   reasoning_effort: 'high' }).reasoningEffort, 'high');
+
   egal("et que la règle d'aujourd'hui sert les deux",
        [valider({ text: 'שלום', openai_api_key: 'sk-X' }).reasoningEffort,
         valider({ text: 'שלום', provider: 'openai', model: 'gpt-5',
                   provider_api_key: 'k' }).reasoningEffort],
-       ['minimal', 'minimal']);
+       ['none', 'none']);
 }
 
 console.log(`\n${reussis} contrôles réussis, ${echoues} échoués`);
