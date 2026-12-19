@@ -102,6 +102,18 @@ const epreuves = (operation, type) => (/exists$/i.test(operation)
   : [PLEIN[type] ?? PLEIN.any, VIDE[type] ?? VIDE.any]);
 const UNAIRES = /^(?:is)?(?:not)?(?:Empty|Exists)$/i;
 
+/** Toute condition, quelle que soit sa profondeur : IF, Switch, Filter. */
+function* conditionsProfondes(obj) {
+  if (Array.isArray(obj)) {
+    for (const v of obj) yield* conditionsProfondes(v);
+  } else if (obj && typeof obj === 'object') {
+    if (Array.isArray(obj.conditions)) {
+      for (const c of obj.conditions) if (c && typeof c === 'object') yield c;
+    }
+    for (const v of Object.values(obj)) yield* conditionsProfondes(v);
+  }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 1 · LE MOTEUR : les noms valides discriminent, les inventés non
 // ═════════════════════════════════════════════════════════════════════════════
@@ -137,9 +149,16 @@ const UNAIRES = /^(?:is)?(?:not)?(?:Empty|Exists)$/i;
     try { wf = JSON.parse(fs.readFileSync(path.join(dossier, f), 'utf8')); }
     catch (e) { ok(`${f} est du JSON valide`, false, e.message); continue; }
     for (const n of wf.nodes || []) {
-      const c = (n.parameters || {}).conditions;
-      if (!c || typeof c !== 'object') continue;
-      for (const cond of c.conditions || []) {
+      // ⚠️ ANGLE MORT CORRIGÉ LE 2026-12-19 : ce test ne regardait que
+      // `parameters.conditions`, la forme d'un nœud IF. Les conditions d'un **Switch**
+      // vivent sous `parameters.rules.values[].conditions`, et n'étaient donc JAMAIS
+      // inspectées. C'est ainsi que `MCP - PDF Extractor` a survécu à la première
+      // passe : ses DEUX routes (`pdf_url` et `$binary`) portaient un opérateur mort,
+      // tout appel tombait sur `Error: No Input` — et l'outil est publié au registre
+      // MCP sous `pdf-extractor`. Zéro succès depuis toujours, ce qui concordait sans
+      // que personne ne le lise.
+      // On cherche désormais toute structure `{conditions:[…]}`, où qu'elle soit.
+      for (const cond of conditionsProfondes(n.parameters || {})) {
         const op = (cond.operator || {}).operation;
         const type = (cond.operator || {}).type || 'string';
         if (!op || !UNAIRES.test(op)) continue;
