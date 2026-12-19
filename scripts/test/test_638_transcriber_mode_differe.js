@@ -206,7 +206,7 @@ T('Enregistrer le contexte garde job_id', 'job-638-abc', ctxStocke.job_id);
 T('Enregistrer le contexte marque le mode', true, ctxStocke.async_mode === true || ctxStocke.mode_differe === true);
 
 // ══════════════════════════════════════════════════════════════
-console.log('\n7. la signature : hexa nu, SHA256, secret d\'environnement SANS repli');
+console.log('\n7. la signature : préfixe sha256=, SHA256, secret d\'environnement SANS repli');
 const sign = N('Signer le rappel');
 T('nœud Crypto', 'n8n-nodes-base.crypto', sign.type);
 T('action hmac', 'hmac', sign.parameters.action);
@@ -218,8 +218,18 @@ T('AUCUN repli « default-secret »', false, /default-secret/.test(JSON.stringif
 T('sortie dans signature', 'signature', sign.parameters.dataPropertyName);
 const envoi = N('Envoyer le rappel');
 const enTetes = Object.fromEntries(envoi.parameters.headerParameters.parameters.map((p) => [p.name, p.value]));
-T('en-tête X-N8N-Signature', '={{ $json.signature }}', enTetes['X-N8N-Signature']);
-T('hexa NU, pas de préfixe sha256=', false, /sha256=/.test(enTetes['X-N8N-Signature']));
+// ⚠️ CES DEUX CONTRÔLES ÉPINGLAIENT LE DÉFAUT (corrigé le 2026-12-19, azy.daily#882).
+// Le second l'affirmait même explicitement : « hexa NU, pas de préfixe sha256= ».
+// Il décrivait ce que NOTRE code faisait, sans savoir ce que l'AVAL exige. L'équipe
+// api a donné le contrat le 2026-12-19 : `X-N8N-Signature: sha256=<hex>`, HMAC-SHA256
+// du corps brut, 401 sinon. Le hex nu aurait donc été rejeté à chaque rappel.
+//
+// Le défaut avait dormi parce que le nœud n'a JAMAIS tourné : la branche différée
+// était inatteignable derrière un opérateur mort. Deux défauts l'un derrière
+// l'autre, et réparer le premier seul aurait cassé un chemin qui marchait.
+T('⚠️ en-tête X-N8N-Signature préfixé', '=sha256={{ $json.signature }}', enTetes['X-N8N-Signature']);
+T('⚠️ le préfixe sha256= est bien là', true, /^=sha256=\{\{/.test(enTetes['X-N8N-Signature']));
+T('⚠️ et le hex nu ne passe plus', false, enTetes['X-N8N-Signature'] === '={{ $json.signature }}');
 T('AUCUN X-N8N-Secret', false, Object.keys(enTetes).some((k) => /secret/i.test(k)));
 T('octets envoyés = octets signés', '={{ $json.corps_json }}', envoi.parameters.jsonBody);
 T('aucune credential attachée', undefined, envoi.credentials);
