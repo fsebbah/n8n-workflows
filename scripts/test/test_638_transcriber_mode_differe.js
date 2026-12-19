@@ -128,7 +128,35 @@ const exprMode = N('Mode différé ?').parameters.conditions.conditions[0].leftV
 T('Mode différé ? lit callback_url', true, /callback_url/.test(exprMode));
 T('avec callback_url → vrai', CORPS.callback_url, evalExpr(exprMode, v));
 T('sans callback_url → vide', null, evalExpr(exprMode, sansRappel));
-T('opérateur = isNotEmpty', 'isNotEmpty', N('Mode différé ?').parameters.conditions.conditions[0].operator.operation);
+// ⚠️ CE CONTRÔLE ÉPINGLAIT LE DÉFAUT (corrigé le 2026-12-19, azy.daily#882).
+// Il exigeait `operation === 'isNotEmpty'` — un nom que le moteur de filtre de n8n
+// NE CONNAÎT PAS. Ses opérations unaires se nomment `notEmpty`, `empty`, `exists`
+// et `notExists` ; un nom inconnu ne lève pas, il tombe au travers du `switch` et
+// rend **false**, toujours. Le mode différé n'a donc jamais pu s'engager, et ce
+// contrôle verrouillait précisément la cause.
+//
+// Il vérifiait pourtant les deux moitiés : que l'expression rend bien l'URL (deux
+// lignes plus haut) et que l'opérateur porte le nom attendu. Ce qu'il ne demandait
+// à personne, c'est ce que les deux donnent ENSEMBLE. On le demande au moteur.
+{
+  const cond = N('Mode différé ?').parameters.conditions.conditions[0];
+  let executeFilter;
+  try { ({ executeFilter } = require('/home/fsebb/.n8n/nodes/node_modules/n8n-workflow')); }
+  catch (e) { executeFilter = null; }
+  if (!executeFilter) {
+    T('⚠️ moteur de filtre n8n disponible (sinon on ne mesure rien)', true, false);
+  } else {
+    const juge = (valeur) => executeFilter({
+      options: { caseSensitive: true, leftValue: '', typeValidation: 'loose' },
+      conditions: [{ leftValue: valeur, operator: cond.operator }],
+      combinator: 'and',
+    }, { itemIndex: 0 });
+    T('⚠️ une callback_url non vide route sur VRAI', true, juge(CORPS.callback_url));
+    T('⚠️ et une absente route sur FAUX', false, juge(''));
+    T("⚠️ l'opérateur discrimine (un nom inconnu rendrait false des deux côtés)",
+      true, juge(CORPS.callback_url) !== juge(''));
+  }
+}
 T('Répondre 202 rend bien 202', 202, N('Répondre 202').parameters.options.responseCode);
 
 // ══════════════════════════════════════════════════════════════
