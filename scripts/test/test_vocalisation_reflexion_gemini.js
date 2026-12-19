@@ -169,16 +169,25 @@ console.log('\n4. l’appelant garde la main');
 
 console.log('\n5. ⚠️⚠️ NON-RÉGRESSION — le chemin par DÉFAUT ne change pas d’un octet');
 {
-  // C'est le contrôle le plus important du fichier : openai + gpt-4o porte le
-  // trafic, l'invite est calibrée dessus, et le relais bascule en mode
-  // raisonnement dès qu'on lui envoie `reasoning_effort` (il retire alors
-  // `temperature` et OpenAI refuse le paramètre).
+  // ⚠️ CE BLOC INSCRIVAIT LE DÉFAUT (retourné le 2026-12-19, azy.daily#881).
+  // Il disait « openai + gpt-4o porte le trafic » — vrai quand il a été écrit. Le
+  // 2026-12-18 le modèle a été remplacé par `gpt-6-luna` SANS revoir la prémisse :
+  // celui-là RAISONNE, et sans effort imposé il dépense tout le budget. Mesuré sur
+  // l'exécution 1436364 : 2048 jetons sur 2048 passés à raisonner, texte VIDE en
+  // HTTP 200, 8 items perdus. Deux suites gardaient cette prémisse, ce qui explique
+  // qu'une campagne verte ait pu casser la production.
+  // Ne pas remettre `null` sans avoir MESURÉ qu'un modèle OpenAI du catalogue
+  // refuse `reasoning_effort` — `gpt-4o` et `gpt-5-mini` sont retirés.
   const vi = valider(openai('gpt-6-luna'));
-  egal('aucun effort inventé', vi.reasoningEffort, null);
+  egal('⚠️ un effort minimal est imposé à tout modèle OpenAI', vi.reasoningEffort, 'minimal');
   egal('aucun fragment inventé', vi.reasoningConfig, null);
   const c = corpsAppel(item(vi, 'טקסט קצר'));
-  ok('aucun reasoning_effort dans le corps', c.reasoning_effort === undefined);
+  egal('⚠️ et le corps le porte', c.reasoning_effort, 'minimal');
   ok('aucun reasoning_config dans le corps', c.reasoning_config === undefined);
+  // La règle reste bornée au fournisseur : Gemini n'invente toujours pas d'effort,
+  // sa réflexion étant bornée par `thinkingLevel` et non par le plafond de jetons.
+  egal("google n'est pas touché par la règle OpenAI",
+       valider(google('gemini-4-carbon')).reasoningEffort, null);
   // ⚠️ 2026-12-18 : la marge de 1024 vaut désormais pour TOUT modèle OpenAI, pas
   // seulement ceux qu'une liste blanche de noms reconnaissait — sinon `gpt-6-luna`
   // partait sans slack et le raisonnement tronquait le texte en silence (#706).
