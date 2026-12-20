@@ -58,6 +58,21 @@ function formatResponse(reponseGemini, amont) {
   return vm.runInContext(`(function(){${code}})()`, ctx)[0].json;
 }
 
+// ── Le nœud qui construit le corps du RAPPEL ────────────────────────────────
+function preparerRappel(sortieFormat, amont) {
+  const code = N('Préparer le rappel').parameters.jsCode;
+  const ctx = {
+    $input: { first: () => ({ json: sortieFormat }) },
+    $: (nom) => {
+      if (nom !== 'Validate Input') throw new Error(`nœud inattendu : ${nom}`);
+      return { first: () => ({ json: amont }) };
+    },
+    JSON, String, Number, Object, Array,
+  };
+  vm.createContext(ctx);
+  return vm.runInContext(`(function(){${code}})()`, ctx)[0].json;
+}
+
 // ── Fabriques ───────────────────────────────────────────────────────────────
 const bloc = (n, deb, fin, txt) => `${n}\n${deb} --> ${fin}\n${txt}\n`;
 
@@ -198,6 +213,36 @@ T('MAX_TOKENS + horodatages faux — les DEUX dans le warning', true,
   /TRONQUEE/.test(r.warning) && /horodatage/i.test(r.warning));
 
 // ════════════════════════════════════════════════════════════════════════════
+console.log('\n══ 7 · Le RAPPEL porte les champs — c est le chemin DIFFÉRÉ ═══════════\n');
+
+// azy.daily#880 est une issue sur le mode DIFFÉRÉ. Dans ce mode la réponse HTTP
+// est un 202 vide : le rappel est la SEULE sortie qui porte le résultat. Un
+// garde-fou qui ne vit que dans la réponse synchrone serait donc muet là où
+// l'issue a été ouverte. L'Api lit ces champs dans `extra_data` de la
+// génération (chat.api#3661) — elle ne lira rien si nous ne les envoyons pas.
+
+const amontRappel = { job_id: 'j-1', callback_url: 'https://chat.api/cb' };
+
+let sortie = formatResponse(reponse(SRT_DEFAUT), amontAvecFenetre(0, 1200));
+let rappel = preparerRappel(sortie, amontRappel);
+T('rappel — transcript_suspect transmis', true, rappel.body.transcript_suspect);
+T('rappel — transcript_anomalies transmises', sortie.transcript_anomalies, rappel.body.transcript_anomalies);
+T('rappel — warning transmis', sortie.warning, rappel.body.warning);
+T('rappel — le transcript reste intact', SRT_DEFAUT.trim(), rappel.body.data.transcript);
+T('rappel — status completed malgré le doute', 'completed', rappel.body.status);
+T('rappel — octets signés = octets envoyés', JSON.stringify(rappel.body), rappel.corps_json);
+
+sortie = formatResponse(reponse(SRT_SAIN), amontAvecFenetre(0, 1200));
+rappel = preparerRappel(sortie, amontRappel);
+T('rappel nominal — aucun champ suspect inventé', undefined, rappel.body.transcript_suspect);
+T('rappel nominal — aucune anomalie inventée', undefined, rappel.body.transcript_anomalies);
+T('rappel nominal — aucun warning inventé', undefined, rappel.body.warning);
+
+sortie = formatResponse({ statusCode: 500, body: { error: { message: 'boom' } } }, amontAvecFenetre(0, 1200));
+rappel = preparerRappel(sortie, amontRappel);
+T('rappel en échec — status failed', 'failed', rappel.body.status);
+T('rappel en échec — aucun champ suspect', undefined, rappel.body.transcript_suspect);
+
 console.log(`\n${'─'.repeat(74)}`);
 if (!echecs.length) {
   console.log(`✅ ${ok}/${ok} contrôles — le garde-fou attrape le défaut mesuré et discrimine.\n`);
