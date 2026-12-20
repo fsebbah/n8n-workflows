@@ -232,6 +232,16 @@ T('rappel — le transcript reste intact', SRT_DEFAUT.trim(), rappel.body.data.t
 T('rappel — status completed malgré le doute', 'completed', rappel.body.status);
 T('rappel — octets signés = octets envoyés', JSON.stringify(rappel.body), rappel.corps_json);
 
+// Emplacement EXACT, épinglé : l'Api a décrit ces champs de deux façons qui ne
+// coïncident pas — « à plat dans le corps, à côté de `transcript` » et « comme
+// `warning` et `truncated` ». Or `transcript` n'est PAS à la racine du corps du
+// rappel, il est sous `data`. Nous posons les champs à la RACINE, avec
+// `warning` et `truncated`. Ces deux contrôles interdisent la dérive.
+T('rappel — transcript_suspect à la RACINE', true, Object.prototype.hasOwnProperty.call(rappel.body, 'transcript_suspect'));
+T('rappel — PAS sous data', false, Object.prototype.hasOwnProperty.call(rappel.body.data, 'transcript_suspect'));
+T('rappel — data ne porte QUE transcript', ['transcript'], Object.keys(rappel.body.data));
+T('rappel — transcript n est PAS à la racine (le rappeler)', false, Object.prototype.hasOwnProperty.call(rappel.body, 'transcript'));
+
 sortie = formatResponse(reponse(SRT_SAIN), amontAvecFenetre(0, 1200));
 rappel = preparerRappel(sortie, amontRappel);
 T('rappel nominal — aucun champ suspect inventé', undefined, rappel.body.transcript_suspect);
