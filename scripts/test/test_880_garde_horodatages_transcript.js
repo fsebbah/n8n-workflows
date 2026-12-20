@@ -213,6 +213,10 @@ T('MAX_TOKENS + horodatages faux — les DEUX dans le warning', true,
   /TRONQUEE/.test(r.warning) && /horodatage/i.test(r.warning));
 
 // ════════════════════════════════════════════════════════════════════════════
+let sync = formatResponse(reponse(SRT_SAIN), amontAvecFenetre(0, 1200));
+T('réponse synchrone — transcript à la racine (référence)', SRT_SAIN.trim(), sync.transcript);
+T('réponse synchrone — data.transcript aussi (référence)', SRT_SAIN.trim(), sync.data.transcript);
+
 console.log('\n══ 7 · Le RAPPEL porte les champs — c est le chemin DIFFÉRÉ ═══════════\n');
 
 // azy.daily#880 est une issue sur le mode DIFFÉRÉ. Dans ce mode la réponse HTTP
@@ -239,8 +243,16 @@ T('rappel — octets signés = octets envoyés', JSON.stringify(rappel.body), ra
 // `warning` et `truncated`. Ces deux contrôles interdisent la dérive.
 T('rappel — transcript_suspect à la RACINE', true, Object.prototype.hasOwnProperty.call(rappel.body, 'transcript_suspect'));
 T('rappel — PAS sous data', false, Object.prototype.hasOwnProperty.call(rappel.body.data, 'transcript_suspect'));
-T('rappel — data ne porte QUE transcript', ['transcript'], Object.keys(rappel.body.data));
-T('rappel — transcript n est PAS à la racine (le rappeler)', false, Object.prototype.hasOwnProperty.call(rappel.body, 'transcript'));
+
+// Le rappel DOIT refléter la réponse synchrone. `Format Response` pose le texte
+// aux DEUX endroits — racine et `data.transcript` — depuis toujours ; le rappel
+// ne le posait que sous `data`. Cette divergence n'avait aucune raison d'être,
+// et chat.api lève `invalid_response` sur un corps sans `transcript` à la
+// racine : le travail passe à `failed` et le texte DÉJÀ PAYÉ est perdu.
+// Jamais vu parce que `Préparer le rappel` n'a jamais tourné.
+T('rappel — transcript à la RACINE, comme la réponse synchrone', SRT_DEFAUT.trim(), rappel.body.transcript);
+T('rappel — data.transcript conservé', SRT_DEFAUT.trim(), rappel.body.data.transcript);
+T('rappel — les deux portent le MÊME texte', true, rappel.body.transcript === rappel.body.data.transcript);
 
 sortie = formatResponse(reponse(SRT_SAIN), amontAvecFenetre(0, 1200));
 rappel = preparerRappel(sortie, amontRappel);
